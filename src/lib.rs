@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 // pinned. `quantity()` is the Kubernetes CEL library (GA since 1.31).
 #[schemars(extend("x-kubernetes-validations" = [{
     "rule": "!has(self.cpuPolicy) || self.cpuPolicy != 'Exclusive' || (has(self.cpu) && has(self.memory) && isQuantity(self.cpu) && quantity(self.cpu).isInteger() && quantity(self.cpu).isGreaterThan(quantity('0')))",
-    "message": "cpuPolicy Exclusive needs cpu as whole cores (e.g. \"2\") and memory set"
+    "message": "cpuPolicy Exclusive needs cpu as whole cores written as an integer (e.g. \"2\", not \"2000m\") and memory set"
 }]))]
 pub struct VllmServiceSpec {
     /// HuggingFace model id to serve, e.g. "Qwen/Qwen2.5-7B-Instruct".
@@ -97,7 +97,8 @@ pub struct VllmServiceSpec {
     /// of its own. The throttling that `Shared` avoids is a fractional limit
     /// on shared cores; on cores of its own the pod cannot use more than the
     /// limit anyway.
-    /// Needs `cpu` as whole cores and `memory`: the API server rejects the
+    /// Needs `cpu` as whole cores written as an integer (`"2"`, not
+    /// `"2000m"`) and `memory`: the API server rejects the
     /// spec otherwise. Without the static policy on the node the pod is
     /// Guaranteed but still shares cores.
     #[serde(default)]

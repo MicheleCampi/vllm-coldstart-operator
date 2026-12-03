@@ -236,18 +236,18 @@ jobs:
               | kubectl apply --dry-run=server -f - 2>&1
           }
           bad=0
-          for ok in 'cpu: "2", memory: 6Gi' 'cpu: 2000m, memory: 6Gi'; do
+          for ok in 'cpu: "2", memory: 6Gi' 'cpu: "4", memory: 8Gi'; do
             out=$(try ok "$ok") || { echo "::error::rejected $ok: $out"; bad=1; }
           done
-          for no in 'cpu: 1500m, memory: 6Gi' 'cpu: "2"' 'memory: 6Gi' 'cpu: "0", memory: 6Gi'; do
+          for no in 'cpu: 1500m, memory: 6Gi' 'cpu: 2000m, memory: 6Gi' 'cpu: "2"' 'memory: 6Gi' 'cpu: "0", memory: 6Gi'; do
             if out=$(try no "$no"); then
               echo "::error::accepted $no"; bad=1
             else
-              echo "$out" | grep -q "cpuPolicy Exclusive needs cpu as whole cores" \
+              echo "$out" | grep -q "cpuPolicy Exclusive needs cpu as whole cores written as an integer" \
                 || { echo "::error::$no rejected for another reason: $out"; bad=1; }
             fi
           done
-          [ "$bad" = 0 ] && echo "whole cores and memory admitted, everything else rejected by the CRD rule"
+          [ "$bad" = 0 ] && echo "integer cores and memory admitted, everything else rejected by the CRD rule"
           exit $bad
 
       - name: Start operator in background

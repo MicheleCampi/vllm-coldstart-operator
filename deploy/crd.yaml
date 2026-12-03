@@ -92,7 +92,8 @@ spec:
                   of its own. The throttling that `Shared` avoids is a fractional limit
                   on shared cores; on cores of its own the pod cannot use more than the
                   limit anyway.
-                  Needs `cpu` as whole cores and `memory`: the API server rejects the
+                  Needs `cpu` as whole cores written as an integer (`"2"`, not
+                  `"2000m"`) and `memory`: the API server rejects the
                   spec otherwise. Without the static policy on the node the pod is
                   Guaranteed but still shares cores.
                 enum:
@@ -262,7 +263,7 @@ spec:
             - model
             type: object
             x-kubernetes-validations:
-            - message: cpuPolicy Exclusive needs cpu as whole cores (e.g. "2") and memory set
+            - message: cpuPolicy Exclusive needs cpu as whole cores written as an integer (e.g. "2", not "2000m") and memory set
               rule: '!has(self.cpuPolicy) || self.cpuPolicy != ''Exclusive'' || (has(self.cpu) && has(self.memory) && isQuantity(self.cpu) && quantity(self.cpu).isInteger() && quantity(self.cpu).isGreaterThan(quantity(''0'')))'
           status:
             description: Observed state, written back by the operator.

@@ -58,8 +58,11 @@ node).
   with or without a GPU; the placeholder ignores it.
 - **The API server enforces whole cores.** A CEL rule on the CRD's spec
   rejects `Exclusive` unless `cpu` is set, is a quantity, is an integer
-  (`"2"` and `2000m` pass, `1500m` does not) and above zero, and `memory`
-  is set. A pod that would be Guaranteed but not pinned, or not Guaranteed
+  and above zero, and `memory` is set. `"2"` passes; `1500m` does not, and
+  neither does `2000m`: the library's `isInteger()` is false for a quantity
+  written in milli units even when its value is whole (seen by the API
+  server of the e2e job, kind node v1.36.4). The kubelet would pin `2000m`;
+  the rule is stricter and its message says how to write it. A pod that would be Guaranteed but not pinned, or not Guaranteed
   at all, is refused at admission instead of shipped looking pinned. The
   rule uses the Kubernetes CEL quantity library (GA since 1.31; the
   operator builds against the 1.36 API).
