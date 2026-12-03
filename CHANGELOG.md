@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-03
+### Added
+- **`spec.cpuPolicy: Exclusive`, cores of its own for a serving replica** (ADR-0029). The CPU limit equals the request, so with memory (already request = limit) the pod is Guaranteed and a kubelet with the static CPU manager policy gives it whole cores. `Shared`, the default, is v0.18.0 unchanged (request only, Burstable). Measured by eks-llm-inference-platform on kind (`docs/evidence/zero-downtime-operator-2026-12-03.md`, run 47046743484): with v0.18.0 a good rolling update lost 0 requests but burned 5.6-6.6 x the baseline's error budget through TPOT, because the stable and the surge pod shared all four cores for ~190 s; the same update with hand-written Guaranteed pods on exclusive cores stayed at 100-133 %. A CEL rule in the CRD rejects `Exclusive` unless `cpu` is whole cores above zero written as an integer (`"2"`; `2000m` is refused) and `memory` is set; a new CI step checks the API server applies it.
+### Changed
+- **Serving pods run `vllm serve --shutdown-timeout 5`** (ADR-0029): the grace (120 s) less the pre-stop sleep (110 s) less a 5 s exit margin. vLLM's default 0 aborts every request still running at SIGTERM; now one still running when the sleep ends keeps going for the rest of the grace. `extraArgs` can set its own value (the last one wins).
+### Upgrading
+- Apply the release's CRDs before `helm upgrade` (new field and rule).
+- Every serving pod rolls once (new argument). Placeholder and simulator pods do not.
+- `Exclusive` needs `cpuManagerPolicy: static` on the nodes' kubelet to pin anything; the operator does not check it.
+
 ## [0.18.0] — 2026-11-23
 ### Fixed
 - **Pods leave the Service when their node shuts down** (ADR-0028). On EKS AL2023 1.34+ the kubelet drains its own pods on an instance shutdown (graceful node shutdown, 150 s) without the API: no deletionTimestamp, and the kubelet stops probing readiness as soon as the termination starts (kubernetes/kubernetes#105780), so the pod stays Ready and routed for its whole 110 s pre-stop sleep. The EKS game day re-run of 2026-11-21 lost one request 111 s after `terminate-instances` (availability SLI 99.32 % against 99.5 %). The operator now watches Nodes and, when a kubelet reports "node is shutting down", deletes through the API the pods it manages on that node: the endpoint leaves the ready set within seconds, the pre-stop sleep drains it, and the replacement starts at once.
