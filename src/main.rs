@@ -37,8 +37,8 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    metrics::Metrics, phase_for, VllmService, VllmServiceSpec, VllmServiceStatus, WarmupStrategy,
-    ZoneSpread, RESERVED_ENV,
+    metrics::Metrics, phase_for, CpuPolicy, VllmService, VllmServiceSpec, VllmServiceStatus,
+    WarmupStrategy, ZoneSpread, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -95,6 +95,19 @@ const TERMINATION_GRACE_SECONDS: i64 = 120;
 const PRE_STOP_SLEEP_SECONDS: i64 = 110;
 /// Grace for a pod with no GPU: the pre-stop sleep, then 10 s for the process.
 const CPU_TERMINATION_GRACE_SECONDS: i64 = PRE_STOP_SLEEP_SECONDS + 10;
+/// ADR-0029: what vLLM needs after its in-flight requests end or are
+/// aborted to stop its engine processes and exit, before the kubelet's
+/// SIGKILL.
+const VLLM_EXIT_MARGIN_SECONDS: i64 = 5;
+/// ADR-0029: `vllm serve --shutdown-timeout`, derived from the grace. vLLM's
+/// default is 0: on SIGTERM it aborts every request still running. With this
+/// value a request still running when the pre-stop sleep ends keeps going
+/// for the rest of the grace, less the exit margin, instead of being
+/// aborted while the kubelet would still let it finish. The pre-stop sleep
+/// stays the drain (ADR-0019); this closes the gap after it.
+const VLLM_SHUTDOWN_TIMEOUT_SECONDS: i64 =
+    TERMINATION_GRACE_SECONDS - PRE_STOP_SLEEP_SECONDS - VLLM_EXIT_MARGIN_SECONDS;
+const _: () = assert!(VLLM_SHUTDOWN_TIMEOUT_SECONDS > 0);
 
 /// True when the spec asks for a real vLLM server: GPUs, or CPU-only with
 /// both `cpu` and `memory` set. False is the inert placeholder.
@@ -151,9 +164,11 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
 
     // GPU resource limit, only when requested. With gpu=0 (CI / CPU-only)
     // the container requests no GPU and schedules on any node.
-    // Serving: GPU limit, plus CPU as a request only (a CPU limit throttles
-    // the tokenizer) and memory as request = limit (guaranteed, OOM is a
-    // sizing signal). Unset fields emit nothing, so the namespace LimitRange
+    // Serving: GPU limit, plus CPU as a request only (a fractional CPU limit
+    // throttles the tokenizer) and memory as request = limit (guaranteed,
+    // OOM is a sizing signal). ADR-0029: cpuPolicy Exclusive adds a CPU
+    // limit equal to the request, whole cores by the CRD's rule, so the pod
+    // is Guaranteed and the static CPU manager gives it cores of its own. Unset fields emit nothing, so the namespace LimitRange
     // default applies. Placeholder: a tiny fixed request, so an inert pause
     // pod does not reserve the LimitRange default (2 CPU / 12Gi today).
     let resources = {
@@ -168,6 +183,9 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
             }
             if let Some(c) = &svc.spec.cpu {
                 requests.insert("cpu".to_string(), Quantity(c.clone()));
+                if svc.spec.cpu_policy == CpuPolicy::Exclusive {
+                    limits.insert("cpu".to_string(), Quantity(c.clone()));
+                }
             }
             if let Some(m) = &svc.spec.memory {
                 requests.insert("memory".to_string(), Quantity(m.clone()));
@@ -202,6 +220,10 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         if enforce_eager {
             a.push("--enforce-eager".to_string());
         }
+        // ADR-0029. Before extraArgs: vLLM's parser keeps the last value, so
+        // a service that sets its own --shutdown-timeout wins.
+        a.push("--shutdown-timeout".to_string());
+        a.push(VLLM_SHUTDOWN_TIMEOUT_SECONDS.to_string());
         a.extend(svc.spec.extra_args.iter().cloned());
         (Some(vec!["vllm".to_string(), "serve".to_string()]), Some(a))
     } else {
@@ -804,6 +826,7 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kube::CustomResourceExt;
 
     fn gpu_svc(key: bool) -> VllmService {
         let mut spec = json!({"model": "facebook/opt-125m", "gpu": 1});
@@ -1144,6 +1167,104 @@ mod tests {
             let grace = pod.termination_grace_period_seconds.expect("grace");
             assert!(grace > PRE_STOP_SLEEP_SECONDS, "gpu {gpu}: grace {grace}");
         }
+    }
+
+    #[test]
+    fn exclusive_cpu_policy_makes_a_guaranteed_pod() {
+        // ADR-0029: the default stays request-only (Burstable, shared cores).
+        let r = container(&svc_with(
+            json!({"model": "m", "gpu": 0, "cpu": "2", "memory": "6Gi"}),
+        ))
+        .resources
+        .unwrap();
+        assert_eq!(qty(&r.requests, "cpu").as_deref(), Some("2"));
+        assert_eq!(qty(&r.limits, "cpu"), None);
+
+        // Exclusive: every resource has limit = request, what the kubelet
+        // calls Guaranteed and what its static CPU manager pins.
+        for gpu in [0, 1] {
+            let r = container(&svc_with(json!({
+                "model": "m", "gpu": gpu, "cpu": "2", "memory": "6Gi",
+                "cpuPolicy": "Exclusive",
+            })))
+            .resources
+            .unwrap();
+            for res in ["cpu", "memory"] {
+                assert_eq!(
+                    qty(&r.requests, res),
+                    qty(&r.limits, res),
+                    "gpu {gpu}: {res} request = limit"
+                );
+            }
+            assert_eq!(qty(&r.limits, "cpu").as_deref(), Some("2"), "gpu {gpu}");
+        }
+
+        // The placeholder ignores the policy: it serves nothing.
+        let r = container(&svc_with(
+            json!({"model": "m", "gpu": 0, "cpuPolicy": "Exclusive"}),
+        ))
+        .resources
+        .unwrap();
+        assert!(r.limits.is_none());
+    }
+
+    #[test]
+    fn the_crd_rejects_exclusive_cpu_without_whole_cores() {
+        // ADR-0029: the rule lives in the CRD, so the API server enforces it.
+        let crd = serde_json::to_value(VllmService::crd()).unwrap();
+        let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"];
+        let rules = spec["x-kubernetes-validations"]
+            .as_array()
+            .expect("validation rules on spec");
+        let rule = rules[0]["rule"].as_str().unwrap();
+        for needed in ["has(self.cpu)", "has(self.memory)", "isInteger()"] {
+            assert!(rule.contains(needed), "{needed} in {rule}");
+        }
+        assert_eq!(spec["properties"]["cpuPolicy"]["default"], json!("Shared"));
+    }
+
+    #[test]
+    fn vllm_waits_for_requests_until_the_grace_ends() {
+        // ADR-0029: --shutdown-timeout fits after the pre-stop sleep, with
+        // the exit margin, inside the grace the kubelet gives.
+        let svc = svc_with(json!({"model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi"}));
+        let pod = build_deployment(&svc)
+            .unwrap()
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap();
+        let args = pod.containers[0].args.clone().unwrap();
+        let i = args
+            .iter()
+            .position(|a| a == "--shutdown-timeout")
+            .expect("--shutdown-timeout on a serving pod");
+        let timeout: i64 = args[i + 1].parse().unwrap();
+        assert!(timeout > 0, "vLLM's default 0 aborts requests on SIGTERM");
+        let grace = pod.termination_grace_period_seconds.unwrap();
+        assert_eq!(
+            PRE_STOP_SLEEP_SECONDS + timeout + VLLM_EXIT_MARGIN_SECONDS,
+            grace
+        );
+
+        // A service's own value comes after ours, and vLLM keeps the last.
+        let args = container(&svc_with(json!({
+            "model": "m", "gpu": 1,
+            "extraArgs": ["--shutdown-timeout", "0"],
+        })))
+        .args
+        .unwrap();
+        let last = args
+            .iter()
+            .rposition(|a| a == "--shutdown-timeout")
+            .unwrap();
+        assert_eq!(args[last + 1], "0");
+
+        // The placeholder keeps its image's entrypoint.
+        assert!(container(&svc_with(json!({"model": "m", "gpu": 0})))
+            .args
+            .is_none());
     }
 
     #[test]

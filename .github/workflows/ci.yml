@@ -223,6 +223,33 @@ jobs:
           kubectl apply -f deploy/crd.yaml
           kubectl wait --for=condition=Established crd/vllmservices.inference.michelecampi.dev --timeout=30s
 
+      - name: The API server enforces exclusive cores on whole cores (ADR-0029)
+        # The CRD's CEL rule, run by the API server itself: cpuPolicy
+        # Exclusive needs cpu as whole cores and memory, or the pod would be
+        # Guaranteed in name and pinned to nothing. Server-side dry run, so
+        # nothing is created.
+        run: |
+          try() {
+            printf '%s\n' "apiVersion: inference.michelecampi.dev/v1alpha1" "kind: VllmService" \
+              "metadata: {name: cel-$1, namespace: default}" \
+              "spec: {model: m, gpu: 0, cpuPolicy: Exclusive, $2}" \
+              | kubectl apply --dry-run=server -f - 2>&1
+          }
+          bad=0
+          for ok in 'cpu: "2", memory: 6Gi' 'cpu: 2000m, memory: 6Gi'; do
+            out=$(try ok "$ok") || { echo "::error::rejected $ok: $out"; bad=1; }
+          done
+          for no in 'cpu: 1500m, memory: 6Gi' 'cpu: "2"' 'memory: 6Gi' 'cpu: "0", memory: 6Gi'; do
+            if out=$(try no "$no"); then
+              echo "::error::accepted $no"; bad=1
+            else
+              echo "$out" | grep -q "cpuPolicy Exclusive needs cpu as whole cores" \
+                || { echo "::error::$no rejected for another reason: $out"; bad=1; }
+            fi
+          done
+          [ "$bad" = 0 ] && echo "whole cores and memory admitted, everything else rejected by the CRD rule"
+          exit $bad
+
       - name: Start operator in background
         run: |
           ./target/debug/vllm-coldstart-operator > operator.log 2>&1 &

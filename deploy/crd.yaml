@@ -81,6 +81,24 @@ spec:
                   emits no CPU request and the namespace LimitRange default applies.
                 nullable: true
                 type: string
+              cpuPolicy:
+                default: Shared
+                description: |-
+                  How a serving replica holds its CPU (ADR-0029). `Shared` (the
+                  default): `cpu` is a request only, as before, and the pod runs on the
+                  node's shared cores (Burstable QoS). `Exclusive`: the CPU limit equals
+                  the request, so with `memory` (request = limit) the pod is Guaranteed
+                  and a kubelet with the static CPU manager policy gives it whole cores
+                  of its own. The throttling that `Shared` avoids is a fractional limit
+                  on shared cores; on cores of its own the pod cannot use more than the
+                  limit anyway.
+                  Needs `cpu` as whole cores and `memory`: the API server rejects the
+                  spec otherwise. Without the static policy on the node the pod is
+                  Guaranteed but still shares cores.
+                enum:
+                - Shared
+                - Exclusive
+                type: string
               env:
                 description: |-
                   Extra environment variables for a serving replica, plain values only
@@ -243,6 +261,9 @@ spec:
             required:
             - model
             type: object
+            x-kubernetes-validations:
+            - message: cpuPolicy Exclusive needs cpu as whole cores (e.g. "2") and memory set
+              rule: '!has(self.cpuPolicy) || self.cpuPolicy != ''Exclusive'' || (has(self.cpu) && has(self.memory) && isQuantity(self.cpu) && quantity(self.cpu).isInteger() && quantity(self.cpu).isGreaterThan(quantity(''0'')))'
           status:
             description: Observed state, written back by the operator.
             nullable: true

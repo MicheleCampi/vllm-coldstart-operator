@@ -28,6 +28,14 @@ use serde::{Deserialize, Serialize};
     printcolumn = r#"{"name":"Message","type":"string","priority":1,"jsonPath":".status.message"}"#
 )]
 #[serde(rename_all = "camelCase")]
+// ADR-0029: exclusive cores need whole cores and a memory limit, or the pod
+// is not Guaranteed and the static CPU manager pins nothing. The API server
+// rejects the spec instead of the operator shipping a pod that only looks
+// pinned. `quantity()` is the Kubernetes CEL library (GA since 1.31).
+#[schemars(extend("x-kubernetes-validations" = [{
+    "rule": "!has(self.cpuPolicy) || self.cpuPolicy != 'Exclusive' || (has(self.cpu) && has(self.memory) && isQuantity(self.cpu) && quantity(self.cpu).isInteger() && quantity(self.cpu).isGreaterThan(quantity('0')))",
+    "message": "cpuPolicy Exclusive needs cpu as whole cores (e.g. \"2\") and memory set"
+}]))]
 pub struct VllmServiceSpec {
     /// HuggingFace model id to serve, e.g. "Qwen/Qwen2.5-7B-Instruct".
     pub model: String,
@@ -81,6 +89,19 @@ pub struct VllmServiceSpec {
     /// emits no CPU request and the namespace LimitRange default applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<String>,
+    /// How a serving replica holds its CPU (ADR-0029). `Shared` (the
+    /// default): `cpu` is a request only, as before, and the pod runs on the
+    /// node's shared cores (Burstable QoS). `Exclusive`: the CPU limit equals
+    /// the request, so with `memory` (request = limit) the pod is Guaranteed
+    /// and a kubelet with the static CPU manager policy gives it whole cores
+    /// of its own. The throttling that `Shared` avoids is a fractional limit
+    /// on shared cores; on cores of its own the pod cannot use more than the
+    /// limit anyway.
+    /// Needs `cpu` as whole cores and `memory`: the API server rejects the
+    /// spec otherwise. Without the static policy on the node the pod is
+    /// Guaranteed but still shares cores.
+    #[serde(default)]
+    pub cpu_policy: CpuPolicy,
     /// Memory per replica, as a Kubernetes quantity (e.g. "24Gi"). Set as
     /// both request and limit, so the pod gets a guaranteed amount and an
     /// OOM is a sizing signal rather than a noisy-neighbour surprise. Unset
@@ -140,6 +161,17 @@ pub struct VllmServiceSpec {
     /// constraint. Ignored when `nodeName` pins the replica.
     #[serde(default)]
     pub zone_spread: ZoneSpread,
+}
+
+/// How a serving replica holds its CPU (ADR-0029).
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, Default, PartialEq)]
+pub enum CpuPolicy {
+    /// CPU request only: Burstable QoS, shared cores.
+    #[default]
+    Shared,
+    /// CPU limit = request on whole cores: Guaranteed QoS, exclusive cores
+    /// under the kubelet's static CPU manager policy.
+    Exclusive,
 }
 
 /// Zone spread of a service's replicas.
