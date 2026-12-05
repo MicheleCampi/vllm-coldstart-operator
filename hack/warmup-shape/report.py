@@ -27,8 +27,13 @@ B = [x for x in rows if x["arm"] == "B"]
 h1 = sum(1 for x in A if x["ratio"] is not None and x["ratio"] >= 2.0)
 h2 = sum(1 for x in B if x["ratio"] is not None and x["ratio"] <= 1.5)
 print()
-print(f"H1 ratio >= 2.0 in arm A: {h1}/{len(A)} -> {'holds' if h1 >= 5 else 'refuted'} (rule: >= 5 of 6)")
-print(f"H2 ratio <= 1.5 in arm B: {h2}/{len(B)} -> {'holds' if h2 >= 5 else 'refuted'} (rule: >= 5 of 6)")
+def verdict(ok, n):
+    # Amendment 1: the rule applies to a complete run (6 reps per arm).
+    return "incomplete (rule needs 6 reps)" if n < 6 else ("holds" if ok >= 5 else "refuted")
+
+
+print(f"H1 ratio >= 2.0 in arm A: {h1}/{len(A)} -> {verdict(h1, len(A))} (rule: >= 5 of 6)")
+print(f"H2 ratio <= 1.5 in arm B: {h2}/{len(B)} -> {verdict(h2, len(B))} (rule: >= 5 of 6)")
 h3 = True
 for job in sorted({x["job"] for x in rows}):
     a = st.median([x["ready_s"] for x in A if x["job"] == job])

@@ -29,7 +29,7 @@ jobs:
   warmup-shape:
     name: warmup shape (${{ matrix.order }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 150
     # packages: write for the GHCR mirror of the vLLM CPU image (as ci.yml).
     permissions:
       contents: read

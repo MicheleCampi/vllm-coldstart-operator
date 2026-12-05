@@ -80,4 +80,4 @@ network policy agent, not vLLM.
 
 ## Evidence
 
-Pending: `docs/evidence/warmup-shape-2026-12-05.md`.
+`docs/evidence/warmup-shape-2026-12-05.md`: run 1 (incomplete, 4 of 6 reps per job, AMD runners) shows the gap without the field (first request 2.2-2.3 x the next) and none with it (1.00 x), at +283 s of time to Ready; run 2 is the protocol's run.

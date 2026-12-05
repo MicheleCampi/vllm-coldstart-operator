@@ -67,3 +67,14 @@ one-time cost after Ready, and does a warmup with that shape
   still pay a first-use cost; not tested.
 - The prompt length is in words; tokens per word depend on the tokenizer,
   so the reported `prompt_tokens` is the measured value.
+
+## Amendment 1 (2026-12-05 22:10 UTC, after run 1, before run 2)
+
+Run 1 (47567615077) was stopped by the job's 75 min timeout after 4 of 6
+reps in each job: both runners were AMD EPYC 7763 (AVX2 only), where one
+request of the shape takes ~93 s and an arm B rep ~10 min. Its 8 + 8 reps
+are published as measured (`docs/evidence/warmup-shape-2026-12-05.md`); the
+pass/fail rules are applied to a complete run only. Change: job timeout
+150 min; `report.py` says "incomplete" below 6 reps per arm instead of
+applying the rule. Hypotheses, thresholds, shape and order are unchanged.
+Run 2 is the protocol's run.
