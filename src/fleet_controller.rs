@@ -241,6 +241,8 @@ fn build_owned_vllm_service(
         model: fleet.spec.model.clone(),
         replicas: 1,
         warmup_strategy: Default::default(),
+        // ADR-0031: fleet children keep the built-in warmup request.
+        warmup_requests: Vec::new(),
         image: t.image.clone(),
         gpu: t.gpu,
         health_path: t.health_path.clone(),

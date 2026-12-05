@@ -38,7 +38,7 @@ use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
     metrics::Metrics, phase_for, CpuPolicy, VllmService, VllmServiceSpec, VllmServiceStatus,
-    WarmupStrategy, ZoneSpread, RESERVED_ENV,
+    WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -126,6 +126,52 @@ m = json.load(u.urlopen(u.Request(b + "/v1/models", headers=h), timeout=10))["da
 d = json.dumps({"model": m, "prompt": "Write one sentence about the sea.", "max_tokens": 16}).encode()
 u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read()
 "#;
+
+/// ADR-0031: the startup probe's warmup when `spec.warmupRequests` is set.
+/// It sends the requests of argv[1] (the field as JSON) in order, each with
+/// a prompt of `promptTokens` words from a fixed list and exactly
+/// `maxTokens` output tokens, streamed or not, to the completions or chat
+/// API. All of them share one 110 s deadline, inside the probe's 120 s
+/// timeout; any error exits non-zero and the probe retries. The prompt is
+/// built in the pod, so a long prompt does not grow the pod template.
+const WARMUP_SHAPED_SCRIPT: &str = r#"import json, os, sys, time, urllib.request as u
+end = time.monotonic() + 110
+h = {"Content-Type": "application/json"}
+k = os.environ.get("VLLM_API_KEY")
+if k:
+    h["Authorization"] = "Bearer " + k
+b = "http://127.0.0.1:8000"
+m = json.load(u.urlopen(u.Request(b + "/v1/models", headers=h), timeout=10))["data"][0]["id"]
+w = ("cluster node pod model token request latency budget queue kernel memory "
+     "cache batch stream engine worker region zone policy release image chart "
+     "metric trace signal error retry timeout drain label owner team account").split()
+for r in json.loads(sys.argv[1]):
+    p = " ".join(w[i % len(w)] for i in range(r["promptTokens"]))
+    n = r["maxTokens"]
+    d = {"model": m, "max_tokens": n, "min_tokens": n, "ignore_eos": True,
+         "temperature": 0, "stream": bool(r.get("stream"))}
+    if r.get("api") == "ChatCompletions":
+        path, d["messages"] = "/v1/chat/completions", [{"role": "user", "content": p}]
+    else:
+        path, d["prompt"] = "/v1/completions", p
+    t = end - time.monotonic()
+    if t <= 1:
+        sys.exit("warmup requests did not finish in 110 s")
+    u.urlopen(u.Request(b + path, data=json.dumps(d).encode(), headers=h), timeout=t).read()
+"#;
+
+/// The startup probe's command (ADR-0031): the built-in warmup, byte for
+/// byte as in v0.17.0-v0.20.0, unless the spec lists its own requests.
+fn warmup_command(requests: &[WarmupRequest]) -> Vec<String> {
+    let mut cmd = vec!["python3".to_string(), "-c".to_string()];
+    if requests.is_empty() {
+        cmd.push(WARMUP_SCRIPT.to_string());
+    } else {
+        cmd.push(WARMUP_SHAPED_SCRIPT.to_string());
+        cmd.push(serde_json::to_string(requests).expect("warmup requests serialize"));
+    }
+    cmd
+}
 
 fn is_serving(spec: &VllmServiceSpec) -> bool {
     spec.gpu > 0 || (spec.cpu.is_some() && spec.memory.is_some())
@@ -307,16 +353,14 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
     // runs readiness only after the startup probe has passed once, so
     // Ready now means warm. The model id comes from /v1/models (it honours
     // --served-model-name) and the API key from the pod's own variable.
+    // ADR-0031: `warmupRequests` replaces that one request with requests of
+    // the service's own traffic shape (long prompt, streaming, chat API).
     // Budget: 720 x 5 s = 1 h, the termination grace period; a server that
     // cannot answer one completion in an hour is restarted.
     let startup_probe = if serving && !svc.spec.health_path.is_empty() {
         Some(Probe {
             exec: Some(ExecAction {
-                command: Some(vec![
-                    "python3".to_string(),
-                    "-c".to_string(),
-                    WARMUP_SCRIPT.to_string(),
-                ]),
+                command: Some(warmup_command(&svc.spec.warmup_requests)),
             }),
             initial_delay_seconds: Some(5),
             period_seconds: Some(5),
@@ -908,6 +952,128 @@ mod tests {
         assert!(container(json!({"model": "m", "gpu": 1, "healthPath": ""}))
             .startup_probe
             .is_none());
+    }
+
+    #[test]
+    fn the_default_warmup_is_unchanged() {
+        // ADR-0031: without warmupRequests the probe is v0.20.0's, byte for
+        // byte, so an upgrade rolls no pod. The literal is v0.20.0's script.
+        const V0_20_0: &str = r#"import json, os, urllib.request as u
+h = {"Content-Type": "application/json"}
+k = os.environ.get("VLLM_API_KEY")
+if k:
+    h["Authorization"] = "Bearer " + k
+b = "http://127.0.0.1:8000"
+m = json.load(u.urlopen(u.Request(b + "/v1/models", headers=h), timeout=10))["data"][0]["id"]
+d = json.dumps({"model": m, "prompt": "Write one sentence about the sea.", "max_tokens": 16}).encode()
+u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read()
+"#;
+        let p = build_deployment(&svc_with(
+            json!({"model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi"}),
+        ))
+        .unwrap()
+        .spec
+        .unwrap()
+        .template
+        .spec
+        .unwrap()
+        .containers
+        .remove(0)
+        .startup_probe
+        .unwrap();
+        assert_eq!(
+            p.exec.unwrap().command.unwrap(),
+            ["python3", "-c", V0_20_0].map(String::from)
+        );
+        assert_eq!(p.timeout_seconds, Some(120));
+        // An explicit empty list is the default too.
+        assert_eq!(
+            warmup_command(&[]),
+            ["python3", "-c", V0_20_0].map(String::from)
+        );
+    }
+
+    #[test]
+    fn warmup_requests_give_the_probe_the_traffic_shape() {
+        // ADR-0031: the listed requests replace the built-in one, in order,
+        // passed to the script as JSON; the prompt is built in the pod.
+        let cmd = build_deployment(&svc_with(json!({
+            "model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi",
+            "warmupRequests": [
+                {"promptTokens": 1024, "maxTokens": 128, "stream": true},
+                {"api": "ChatCompletions", "promptTokens": 200, "maxTokens": 32}
+            ]
+        })))
+        .unwrap()
+        .spec
+        .unwrap()
+        .template
+        .spec
+        .unwrap()
+        .containers
+        .remove(0)
+        .startup_probe
+        .unwrap()
+        .exec
+        .unwrap()
+        .command
+        .unwrap();
+        assert_eq!(cmd.len(), 4);
+        assert_eq!(cmd[2], WARMUP_SHAPED_SCRIPT);
+        for needle in [
+            "/v1/completions",
+            "/v1/chat/completions",
+            "min_tokens",
+            "ignore_eos",
+            "VLLM_API_KEY",
+            "time.monotonic() + 110",
+        ] {
+            assert!(cmd[2].contains(needle), "script lacks {needle}");
+        }
+        let args: serde_json::Value = serde_json::from_str(&cmd[3]).unwrap();
+        assert_eq!(
+            args,
+            json!([
+                {"api": "Completions", "promptTokens": 1024, "maxTokens": 128, "stream": true},
+                {"api": "ChatCompletions", "promptTokens": 200, "maxTokens": 32, "stream": false}
+            ])
+        );
+        // A placeholder has no probe, so the field is ignored there.
+        assert!(build_deployment(&svc_with(json!({
+            "model": "m", "gpu": 0,
+            "warmupRequests": [{"promptTokens": 8, "maxTokens": 8}]
+        })))
+        .unwrap()
+        .spec
+        .unwrap()
+        .template
+        .spec
+        .unwrap()
+        .containers[0]
+            .startup_probe
+            .is_none());
+    }
+
+    #[test]
+    fn the_crd_bounds_the_warmup_requests() {
+        // ADR-0031: at most 4 requests, lengths bounded, the API an enum,
+        // so the API server refuses a probe that could never pass.
+        let crd = serde_json::to_value(VllmService::crd()).unwrap();
+        let f = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"]["warmupRequests"];
+        assert_eq!(f["type"], json!("array"));
+        assert_eq!(f["maxItems"], json!(4));
+        let item = &f["items"];
+        assert_eq!(item["required"], json!(["maxTokens", "promptTokens"]));
+        let p = &item["properties"];
+        let range = |f: &str| {
+            let n = |k: &str| p[f][k].as_f64().unwrap_or_else(|| panic!("{f} {k}"));
+            (n("minimum"), n("maximum"))
+        };
+        assert_eq!(range("promptTokens"), (1.0, 131072.0));
+        assert_eq!(range("maxTokens"), (1.0, 8192.0));
+        assert_eq!(p["api"]["enum"], json!(["Completions", "ChatCompletions"]));
+        assert_eq!(p["stream"]["type"], json!("boolean"));
     }
 
     #[test]

@@ -247,6 +247,59 @@ spec:
                 nullable: true
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
+              warmupRequests:
+                description: |-
+                  Requests the startup probe sends, in order, before a serving pod can
+                  be Ready (ADR-0031): give them the shape of the service's real
+                  traffic (prompt length, output length, streaming, API), so the first
+                  client request does not pay a one-time cost that a short warmup left
+                  unpaid. Each request must fit the server's context window
+                  (`--max-model-len`); one that does not keeps the pod from becoming
+                  Ready. All of them must finish within the probe's 110 s, or the
+                  probe retries (the server keeps what it warmed). Unset (the
+                  default): one completion of 16 tokens on a one-sentence prompt, as
+                  in v0.17.0-v0.20.0, and nothing rolls on upgrade. Ignored where there
+                  is no startup probe (placeholder pods, empty `healthPath`).
+                items:
+                  description: One request of the startup probe's warmup (ADR-0031).
+                  properties:
+                    api:
+                      default: Completions
+                      description: |-
+                        OpenAI API the request goes to. `Completions` (the default):
+                        `/v1/completions`; `ChatCompletions`: `/v1/chat/completions`, one
+                        user message, through the model's chat template.
+                      enum:
+                      - Completions
+                      - ChatCompletions
+                      type: string
+                    maxTokens:
+                      description: |-
+                        Output tokens; the probe asks for exactly this many (`min_tokens`,
+                        `ignore_eos`), so decode runs every step.
+                      format: uint32
+                      maximum: 8192.0
+                      minimum: 1.0
+                      type: integer
+                    promptTokens:
+                      description: |-
+                        Prompt length, in words from a fixed list (about one token each on
+                        common tokenizers). The prompt and the output must fit the context
+                        window.
+                      format: uint32
+                      maximum: 131072.0
+                      minimum: 1.0
+                      type: integer
+                    stream:
+                      default: false
+                      description: Stream the answer, as clients that measure time to first token do.
+                      type: boolean
+                  required:
+                  - maxTokens
+                  - promptTokens
+                  type: object
+                maxItems: 4
+                type: array
               warmupStrategy:
                 default: Eager
                 description: |-

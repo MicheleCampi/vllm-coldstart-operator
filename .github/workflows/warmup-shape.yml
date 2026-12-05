@@ -1,0 +1,155 @@
+name: warmup shape
+
+# ADR-0031 experiment (hack/warmup-shape/README.md, protocol written before
+# the first run): time to first token of the first request with the shape
+# of real traffic after Ready, without (arm A) and with (arm B)
+# spec.warmupRequests. ~30 min of vLLM CPU per job, so it runs only when the
+# experiment changes, or on demand; the CI job "first request after Ready on
+# vLLM CPU" stays the per-PR gate.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - hack/warmup-shape/**
+      - .github/workflows/warmup-shape.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+  VLLM_CPU_IMAGE: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+  MODEL: Qwen/Qwen2.5-0.5B-Instruct
+  MODEL_REVISION: 7ae557604adf67be50417f59c2c2f167def9a775
+
+jobs:
+  warmup-shape:
+    name: warmup shape (${{ matrix.order }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    # packages: write for the GHCR mirror of the vLLM CPU image (as ci.yml).
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [ABABAB, BABABA]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-e2e-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build operator
+        run: cargo build --bins
+
+      - name: Pull the vLLM CPU image from the project's mirror
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          digest=${VLLM_CPU_IMAGE##*@}
+          repo=${VLLM_CPU_IMAGE%@*}
+          src=${repo%:*}@$digest
+          mirror=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vllm-cpu-mirror
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull -q "$mirror@$digest"; then
+            for i in 1 2 3; do
+              skopeo copy --all --preserve-digests --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+                "docker://$src" "docker://$mirror:${repo##*:}" && break
+              echo "mirror copy attempt $i failed, retrying in $((60 * i)) s"
+              sleep $((60 * i))
+            done
+            docker pull -q "$mirror@$digest"
+          fi
+          docker tag "$mirror@$digest" vllm-cpu-ci:pinned
+
+      - name: Restore the model from the Actions cache
+        id: model-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/hf-cache
+          key: hf-qwen2.5-0.5b-instruct-${{ env.MODEL_REVISION }}
+
+      - name: Fetch the model at the pinned commit (bounded, one line per attempt)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: HF_CACHE=$HOME/hf-cache bash hack/first-request/fetch-model.sh vllm-cpu-ci:pinned
+
+      - name: kind config with the model cache mounted on the node
+        run: |
+          cat > kind-warmup-shape.yaml <<EOF
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+            - role: control-plane
+              extraMounts:
+                - hostPath: $HOME/hf-cache
+                  containerPath: /hf-cache
+          EOF
+
+      - name: Create kind cluster
+        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          cluster_name: warmup-shape
+          config: kind-warmup-shape.yaml
+
+      - name: Load the image, install the CRD, start the operator
+        run: |
+          kind load docker-image vllm-cpu-ci:pinned --name warmup-shape
+          kubectl apply -f deploy/crd.yaml
+          kubectl wait --for=condition=Established crd/vllmservices.inference.michelecampi.dev --timeout=30s
+          ./target/debug/vllm-coldstart-operator > operator.log 2>&1 &
+          echo $! > operator.pid
+
+      - name: Runner CPU
+        run: |
+          cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+          isa=$(grep -m1 -o -w -E 'amx_bf16|avx512f' /proc/cpuinfo | sort -u | paste -sd, -)
+          echo "cpu: $cpu (${isa:-avx2 only}), $(nproc) cpus, $(free -g | awk '/Mem/{print $2}') GiB" | tee cpu.txt
+
+      - name: Run the reps (${{ matrix.order }})
+        env:
+          ORDER: ${{ matrix.order }}
+          IMAGE: vllm-cpu-ci:pinned
+          OUT: ${{ github.workspace }}/results-${{ matrix.order }}.jsonl
+        run: bash hack/warmup-shape/run.sh
+
+      - name: Report (H1-H4 as written in the protocol)
+        if: always()
+        run: |
+          [ -s "results-${{ matrix.order }}.jsonl" ] || exit 0
+          cat cpu.txt
+          cat "results-${{ matrix.order }}.jsonl"
+          python3 hack/warmup-shape/report.py "results-${{ matrix.order }}.jsonl" | tee report.md
+          { cat cpu.txt; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: warmup-shape-${{ matrix.order }}
+          path: |
+            results-*.jsonl
+            cpu.txt
+            report.md
+            operator.log
+            hack/warmup-shape/vllm-*.log
+          if-no-files-found: ignore
+
+      - name: Make the model cache readable for the cache save
+        if: always() && steps.model-cache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$(id -u):$(id -g)" "$HOME/hf-cache"
