@@ -78,3 +78,10 @@ pass/fail rules are applied to a complete run only. Change: job timeout
 150 min; `report.py` says "incomplete" below 6 reps per arm instead of
 applying the rule. Hypotheses, thresholds, shape and order are unchanged.
 Run 2 is the protocol's run.
+
+## Amendment 2 (2026-12-06, after run 2)
+
+Every push to the PR started a run (the `pull_request` path filter matches
+the whole PR diff): run 1b (47570888490) started that way and is published.
+The workflow now runs only on demand (`workflow_dispatch`, from `main`).
+No change to the protocol.

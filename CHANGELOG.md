@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-06
+### Added
+- **`spec.warmupRequests`, a warmup with the shape of real traffic** (ADR-0031). Up to 4 requests the startup probe sends before a serving pod can be Ready: API (`Completions` or `ChatCompletions`), prompt length (`promptTokens`, words built in the pod), output tokens (`maxTokens`, exact) and `stream`. They share one 110 s deadline per probe attempt; a failed attempt retries and the server keeps what it warmed. The CRD bounds the list (4 items, 1-131072 and 1-8192 tokens, the API enum); a new CI step checks the API server applies them. Measured on kind (`docs/evidence/warmup-shape-2026-12-05.md`, protocol written before the runs; vLLM CPU v0.34.0, Qwen2.5-0.5B, 1087-token streamed prompt, 128 tokens): without the field the first request waited 1.98-2.37 x the steady time to first token (Intel AMX 1.8 s against 0.9 s; AMD AVX2 173-185 s against 78 s); with it 1.00-1.12 x. The price is time to Ready: +8 s on Intel, +290 s on AMD.
+- Experiment workflow `warmup shape` (on demand) and `hack/warmup-shape/`.
+### Upgrading
+- Apply the release's CRDs before `helm upgrade` (new field).
+- No pod rolls: unset, the probe is v0.20.0's byte for byte (unit test).
+- Each warmup request must fit the server's context window and finish warm within 110 s, or the pod never becomes Ready.
+
 ## [0.20.0] — 2026-12-05
 ### Added
 - **`spec.serviceAccountName`, a ServiceAccount per service** (ADR-0030). Every pod of the service runs as the named account, so a cloud identity (EKS Pod Identity, IRSA, GKE Workload Identity) is bound to one model instead of the namespace's `default` account. The operator references the account and does not create it. The CRD checks the name (DNS subdomain, 1-253 characters). First use: eks-llm-inference-platform reads model weights from S3 through Pod Identity, which live A-030 (2026-12-05) had to bind to `default` (recorded as non-standard).

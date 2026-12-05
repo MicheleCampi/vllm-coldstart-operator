@@ -1,8 +1,9 @@
 # ADR-0031: A warmup with the shape of real traffic
 
-Status: Proposed; unit-tested; CRD bounds checked by the API server in CI;
-measurement on kind pending (`hack/warmup-shape/README.md`, protocol
-committed before the first run)
+Status: Accepted; unit-tested; CRD bounds checked by the API server in CI;
+measured on kind (`docs/evidence/warmup-shape-2026-12-05.md`, protocol
+committed before the first run): H2 and H4 hold, H1 and H3 refuted as
+written
 Date: 2026-12-05
 
 ## Context
@@ -80,4 +81,20 @@ network policy agent, not vLLM.
 
 ## Evidence
 
-`docs/evidence/warmup-shape-2026-12-05.md`: run 1 (incomplete, 4 of 6 reps per job, AMD runners) shows the gap without the field (first request 2.2-2.3 x the next) and none with it (1.00 x), at +283 s of time to Ready; run 2 is the protocol's run.
+`docs/evidence/warmup-shape-2026-12-05.md`, run 2 (47574907270, one Intel
+Xeon 6975P-C and one AMD EPYC 7763 runner, 6 reps per arm), shape 1087
+prompt tokens streamed, 128 output tokens:
+
+- Without the field the first request waited 1.98-2.37 x the steady time
+  to first token (Intel 1.82-1.85 s against 0.91-0.93 s; AMD 173-185 s
+  against 78 s). H1 (>= 2.0 in 5 of 6) is refuted as written: three Intel
+  reps were at 1.98-2.00.
+- With the field it was 1.00-1.12 x in 6 of 6 reps (H2 holds).
+- Time to Ready: +8 s on Intel, +290 s on AMD (H3, <= 60 s, refuted on
+  AMD): the cold cost moves from the first client to the pod's start.
+- 0 errors in 72 requests, 0 restarts (H4 holds). Runs 1 and 1b
+  (incomplete, published) agree.
+
+So the option is worth setting where a pod joins a service already
+serving (rolling update, scale-out, node replacement), and is not a cut in
+waiting for a scale from zero, where the client waits for Ready anyway.

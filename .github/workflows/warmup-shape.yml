@@ -3,15 +3,11 @@ name: warmup shape
 # ADR-0031 experiment (hack/warmup-shape/README.md, protocol written before
 # the first run): time to first token of the first request with the shape
 # of real traffic after Ready, without (arm A) and with (arm B)
-# spec.warmupRequests. ~30 min of vLLM CPU per job, so it runs only when the
-# experiment changes, or on demand; the CI job "first request after Ready on
-# vLLM CPU" stays the per-PR gate.
+# spec.warmupRequests. 20 min (Intel AMX) to 90 min (AMD AVX2) per job, so it
+# runs on demand only (amendment 2: a pull_request path filter started a run
+# on every push of the PR); the CI job "first request after Ready on vLLM
+# CPU" stays the per-PR gate. Evidence: docs/evidence/warmup-shape-2026-12-05.md.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - hack/warmup-shape/**
-      - .github/workflows/warmup-shape.yml
   workflow_dispatch:
 
 permissions:
