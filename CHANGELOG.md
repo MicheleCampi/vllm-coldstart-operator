@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-05
+### Added
+- **`spec.serviceAccountName`, a ServiceAccount per service** (ADR-0030). Every pod of the service runs as the named account, so a cloud identity (EKS Pod Identity, IRSA, GKE Workload Identity) is bound to one model instead of the namespace's `default` account. The operator references the account and does not create it. The CRD checks the name (DNS subdomain, 1-253 characters). First use: eks-llm-inference-platform reads model weights from S3 through Pod Identity, which live A-030 (2026-12-05) had to bind to `default` (recorded as non-standard).
+### Upgrading
+- Apply the release's CRDs before `helm upgrade` (new field).
+- No pod rolls: unset, the field is not written to the pod template.
+
 ## [0.19.0] — 2026-12-03
 ### Added
 - **`spec.cpuPolicy: Exclusive`, cores of its own for a serving replica** (ADR-0029). The CPU limit equals the request, so with memory (already request = limit) the pod is Guaranteed and a kubelet with the static CPU manager policy gives it whole cores. `Shared`, the default, is v0.18.0 unchanged (request only, Burstable). Measured by eks-llm-inference-platform on kind (`docs/evidence/zero-downtime-operator-2026-12-03.md`, run 47046743484): with v0.18.0 a good rolling update lost 0 requests but burned 5.6-6.6 x the baseline's error budget through TPOT, because the stable and the surge pod shared all four cores for ~190 s; the same update with hand-written Guaranteed pods on exclusive cores stayed at 100-133 %. A CEL rule in the CRD rejects `Exclusive` unless `cpu` is whole cores above zero written as an integer (`"2"`; `2000m` is refused) and `memory` is set; a new CI step checks the API server applies it.

@@ -133,6 +133,21 @@ pub struct VllmServiceSpec {
     /// default): no key, any client the NetworkPolicy admits can call it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_secret_ref: Option<ApiKeySecretRef>,
+    /// ServiceAccount the replica's pods run as (ADR-0030), so a cloud
+    /// identity (EKS Pod Identity, IRSA, GKE Workload Identity) is bound to
+    /// this one service instead of the namespace's `default` account, which
+    /// every other pod there shares. The account must exist in the
+    /// service's namespace: the operator references it and does not create
+    /// it (its annotations and bindings belong to the platform team). A
+    /// missing account keeps the pods from being created, with the reason on
+    /// the ReplicaSet. Unset (the default): the namespace's `default`
+    /// account, as before, and nothing rolls on upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 253),
+        regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
+    )]
+    pub service_account_name: Option<String>,
     /// Latency objective the team declares for this service. Unset: the
     /// platform-wide objective applies (ADR-0013: TTFT <= 1s for 95%).
     /// Bounds are enforced by the API server through the CRD schema.
