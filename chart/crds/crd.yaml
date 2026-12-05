@@ -231,6 +231,22 @@ spec:
                   makes the API server reject the pod.
                 nullable: true
                 type: string
+              serviceAccountName:
+                description: |-
+                  ServiceAccount the replica's pods run as (ADR-0030), so a cloud
+                  identity (EKS Pod Identity, IRSA, GKE Workload Identity) is bound to
+                  this one service instead of the namespace's `default` account, which
+                  every other pod there shares. The account must exist in the
+                  service's namespace: the operator references it and does not create
+                  it (its annotations and bindings belong to the platform team). A
+                  missing account keeps the pods from being created, with the reason on
+                  the ReplicaSet. Unset (the default): the namespace's `default`
+                  account, as before, and nothing rolls on upgrade.
+                maxLength: 253
+                minLength: 1
+                nullable: true
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
               warmupStrategy:
                 default: Eager
                 description: |-

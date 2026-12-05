@@ -459,6 +459,8 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         spec: Some(PodSpec {
             containers: vec![container],
             runtime_class_name: svc.spec.runtime_class_name.clone(),
+            // ADR-0030: None keeps the namespace's default account.
+            service_account_name: svc.spec.service_account_name.clone(),
             node_selector,
             topology_spread_constraints,
             volumes,
@@ -1265,6 +1267,74 @@ mod tests {
         assert!(container(&svc_with(json!({"model": "m", "gpu": 0})))
             .args
             .is_none());
+    }
+
+    #[test]
+    fn a_service_account_binds_the_identity_to_one_service() {
+        // ADR-0030: unset keeps the namespace's default account (no field in
+        // the pod template, so an upgrade rolls nothing).
+        let pod = |spec| {
+            build_deployment(&svc_with(spec))
+                .unwrap()
+                .spec
+                .unwrap()
+                .template
+                .spec
+                .unwrap()
+        };
+        assert_eq!(
+            pod(json!({"model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi"})).service_account_name,
+            None
+        );
+        // Set: every pod of the service, serving or placeholder, runs as it.
+        for gpu in [0, 1] {
+            let p =
+                pod(json!({"model": "m", "gpu": gpu, "serviceAccountName": "qwen-model-reader"}));
+            assert_eq!(
+                p.service_account_name.as_deref(),
+                Some("qwen-model-reader"),
+                "gpu {gpu}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_crd_accepts_only_a_valid_service_account_name() {
+        // ADR-0030: a DNS subdomain, checked by the API server, so a typo is
+        // refused at apply time instead of a ReplicaSet that creates nothing.
+        let crd = serde_json::to_value(VllmService::crd()).unwrap();
+        let f = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"]["serviceAccountName"];
+        assert_eq!(f["type"], json!("string"));
+        assert_eq!(
+            (f["minLength"].clone(), f["maxLength"].clone()),
+            (json!(1), json!(253))
+        );
+        let re = regex_lite(f["pattern"].as_str().expect("pattern"));
+        for ok in ["default", "qwen-model-reader", "a.b-c", "x1"] {
+            assert!(re(ok), "{ok} refused");
+        }
+        for no in ["Model", "my_reader", "-x", "x-", "a..b", ""] {
+            assert!(!re(no), "{no} accepted");
+        }
+    }
+
+    /// The CRD pattern, applied to whole names: DNS-1123 labels joined by dots.
+    fn regex_lite(pattern: &str) -> impl Fn(&str) -> bool {
+        assert_eq!(
+            pattern,
+            r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        );
+        |name: &str| {
+            !name.is_empty()
+                && name.split('.').all(|l| {
+                    !l.is_empty()
+                        && l.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                })
+        }
     }
 
     #[test]

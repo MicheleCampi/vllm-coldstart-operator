@@ -250,6 +250,32 @@ jobs:
           [ "$bad" = 0 ] && echo "integer cores and memory admitted, everything else rejected by the CRD rule"
           exit $bad
 
+      - name: The API server checks the service account name (ADR-0030)
+        # spec.serviceAccountName must be a DNS subdomain, so a typo is
+        # refused at apply time, not left to a ReplicaSet that creates no
+        # pod. Server-side dry run, so nothing is created.
+        run: |
+          try() {
+            printf '%s\n' "apiVersion: inference.michelecampi.dev/v1alpha1" "kind: VllmService" \
+              "metadata: {name: sa-check, namespace: default}" \
+              "spec: {model: m, gpu: 0, serviceAccountName: \"$1\"}" \
+              | kubectl apply --dry-run=server -f - 2>&1
+          }
+          bad=0
+          for ok in qwen-model-reader a.b-c; do
+            out=$(try "$ok") || { echo "::error::rejected $ok: $out"; bad=1; }
+          done
+          for no in Model my_reader -x ""; do
+            if out=$(try "$no"); then
+              echo "::error::accepted '$no'"; bad=1
+            else
+              echo "$out" | grep -qi "serviceAccountName" \
+                || { echo "::error::'$no' rejected for another reason: $out"; bad=1; }
+            fi
+          done
+          [ "$bad" = 0 ] && echo "valid names admitted, invalid names rejected by the CRD"
+          exit $bad
+
       - name: Start operator in background
         run: |
           ./target/debug/vllm-coldstart-operator > operator.log 2>&1 &
