@@ -65,11 +65,12 @@ PY
   cp -r "$m/good" "$m/added" && printf 'print("not signed")\n' > "$m/added/extra.py"
   cp -r "$m/good" "$m/removed" && rm "$m/removed/tokenizer.json"
   cp -r "$m/good" "$m/replay"
-  # The store, on the host network; pods reach it through the kind gateway.
+  # The store, on the host network; pods reach it through the kind gateway
+  # (advertised on 127.0.0.1, bound on every address: -ip=0.0.0.0 panics).
   printf '{"identities":[{"name":"ci","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
     "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" > "$WORK/s3.json"
   docker run -d --name s3 --network host -v "$WORK/s3.json:/etc/s3.json:ro" "$SEAWEEDFS_IMAGE" \
-    server -ip=0.0.0.0 -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3.json > /dev/null
+    server -ip=127.0.0.1 -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3.json > /dev/null
   for i in $(seq 1 60); do
     code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333 || true)
     echo "store: attempt $i, HTTP $code"
