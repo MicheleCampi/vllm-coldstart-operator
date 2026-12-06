@@ -45,5 +45,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.image.spec -}}
 {{- else -}}
 {{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- with .Values.image.digest -}}@{{ . }}{{- end -}}
 {{- end -}}
 {{- end }}

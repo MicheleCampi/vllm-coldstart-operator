@@ -1,0 +1,7 @@
+# Artifact Hub repository metadata (ADR-0032 D3), pushed to
+# oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator under the tag
+# artifacthub.io by the "artifacthub metadata" workflow (on demand). Its
+# repositoryID, given by Artifact Hub when the repository is registered,
+# proves the publisher owns the registry path ("Verified publisher").
+# Until it is set the workflow refuses to push.
+repositoryID: ""
