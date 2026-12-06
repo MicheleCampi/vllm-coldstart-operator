@@ -138,8 +138,15 @@ spec:
 Weights can be required to carry a signature (ADR-0033). With `modelSignature`, the pod copies the `s3://` location, checks the copy with [OpenSSF Model Signing](https://github.com/sigstore/model-transparency) against the expected signer (Sigstore keyless), and vLLM serves the verified copy, read only; a missing signature, another signer or any changed, added or removed file stops the pod before vLLM starts:
 
 ```yaml
+apiVersion: inference.michelecampi.dev/v1alpha1
+kind: VllmService
+metadata:
+  name: qwen-0-5b-cpu
 spec:
   model: s3://models/qwen--qwen2.5-0.5b-instruct/7ae557604adf67be50417f59c2c2f167def9a775
+  gpu: 0
+  cpu: "1"
+  memory: 6Gi
   modelSignature:
     # the workflow that staged and signed the weights
     identity: https://github.com/MicheleCampi/eks-llm-inference-platform/.github/workflows/models-stage.yml@refs/heads/main
