@@ -48,6 +48,20 @@ pub struct VllmServiceSpec {
     /// is not always more end-to-end throughput (see docs/BENCHMARKS.md).
     #[serde(default)]
     pub warmup_strategy: WarmupStrategy,
+    /// Requests the startup probe sends, in order, before a serving pod can
+    /// be Ready (ADR-0031): give them the shape of the service's real
+    /// traffic (prompt length, output length, streaming, API), so the first
+    /// client request does not pay a one-time cost that a short warmup left
+    /// unpaid. Each request must fit the server's context window
+    /// (`--max-model-len`); one that does not keeps the pod from becoming
+    /// Ready. All of them must finish within the probe's 110 s, or the
+    /// probe retries (the server keeps what it warmed). Unset (the
+    /// default): one completion of 16 tokens on a one-sentence prompt, as
+    /// in v0.17.0-v0.20.0, and nothing rolls on upgrade. Ignored where there
+    /// is no startup probe (placeholder pods, empty `healthPath`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 4))]
+    pub warmup_requests: Vec<WarmupRequest>,
     /// Container image to run. Defaults to the official vLLM OpenAI server,
     /// pinned by tag and digest (v0.34.0): each operator release moves it
     /// on purpose, never a floating tag.
@@ -188,6 +202,39 @@ pub enum CpuPolicy {
     /// CPU limit = request on whole cores: Guaranteed QoS, exclusive cores
     /// under the kubelet's static CPU manager policy.
     Exclusive,
+}
+
+/// One request of the startup probe's warmup (ADR-0031).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WarmupRequest {
+    /// OpenAI API the request goes to. `Completions` (the default):
+    /// `/v1/completions`; `ChatCompletions`: `/v1/chat/completions`, one
+    /// user message, through the model's chat template.
+    #[serde(default)]
+    pub api: WarmupApi,
+    /// Prompt length, in words from a fixed list (about one token each on
+    /// common tokenizers). The prompt and the output must fit the context
+    /// window.
+    #[schemars(range(min = 1, max = 131072))]
+    pub prompt_tokens: u32,
+    /// Output tokens; the probe asks for exactly this many (`min_tokens`,
+    /// `ignore_eos`), so decode runs every step.
+    #[schemars(range(min = 1, max = 8192))]
+    pub max_tokens: u32,
+    /// Stream the answer, as clients that measure time to first token do.
+    #[serde(default)]
+    pub stream: bool,
+}
+
+/// API of a warmup request.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, Default, PartialEq)]
+pub enum WarmupApi {
+    /// `/v1/completions`.
+    #[default]
+    Completions,
+    /// `/v1/chat/completions`.
+    ChatCompletions,
 }
 
 /// Zone spread of a service's replicas.

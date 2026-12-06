@@ -276,6 +276,34 @@ jobs:
           [ "$bad" = 0 ] && echo "valid names admitted, invalid names rejected by the CRD"
           exit $bad
 
+      - name: The API server bounds the warmup requests (ADR-0031)
+        # spec.warmupRequests: at most 4, lengths within bounds, a known API.
+        # Server-side dry run, so nothing is created.
+        run: |
+          try() {
+            printf '%s\n' "apiVersion: inference.michelecampi.dev/v1alpha1" "kind: VllmService" \
+              "metadata: {name: warmup-check, namespace: default}" \
+              "spec: {model: m, gpu: 0, warmupRequests: $1}" \
+              | kubectl apply --dry-run=server -f - 2>&1
+          }
+          one='{promptTokens: 1024, maxTokens: 128}'
+          bad=0
+          for ok in "[$one]" "[{api: ChatCompletions, promptTokens: 1, maxTokens: 1, stream: true}]" "[$one, $one, $one, $one]"; do
+            out=$(try "$ok") || { echo "::error::rejected $ok: $out"; bad=1; }
+          done
+          for no in "[$one, $one, $one, $one, $one]" "[{promptTokens: 0, maxTokens: 8}]" \
+                    "[{promptTokens: 8, maxTokens: 9000}]" "[{api: Embeddings, promptTokens: 8, maxTokens: 8}]" \
+                    "[{promptTokens: 8}]"; do
+            if out=$(try "$no"); then
+              echo "::error::accepted $no"; bad=1
+            else
+              echo "$out" | grep -qi "warmupRequests" \
+                || { echo "::error::$no rejected for another reason: $out"; bad=1; }
+            fi
+          done
+          [ "$bad" = 0 ] && echo "bounded warmup requests admitted, the rest rejected by the CRD"
+          exit $bad
+
       - name: Start operator in background
         run: |
           ./target/debug/vllm-coldstart-operator > operator.log 2>&1 &

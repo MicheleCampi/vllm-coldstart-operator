@@ -117,6 +117,24 @@ spec:
 
 For each `VllmService`, the controller reconciles an owned Deployment via idempotent server-side apply (owner references make deletion garbage-collect everything), maps `warmupStrategy` to real vLLM configuration (`Eager` = faster cold start for scale-to-zero; `Graph` = CUDA graphs on, faster per-token decode but not always more throughput, see [BENCHMARKS](docs/BENCHMARKS.md) — the operational lever behind the probe's finding that CUDA graphs make cold start ~3x slower), and derives a cold-start-aware phase written to `/status`: `Pending` -> `Warming` (process up, not yet able to serve) -> `Ready` (warm and serving).
 
+"Warm" is checked by a startup probe that sends a real completion before the pod can be Ready. By default it is one short request (16 tokens). `warmupRequests` gives it the shape of the service's traffic, so the first client after Ready is served like the next ones for that shape (ADR-0031; on kind the first 1087-token request went from about 2 x the steady time to first token to 1.0-1.1 x, at +8 s of time to Ready on an Intel AMX runner and +290 s on an AMD AVX2 one):
+
+```yaml
+apiVersion: inference.michelecampi.dev/v1alpha1
+kind: VllmService
+metadata:
+  name: qwen-0-5b-cpu
+spec:
+  model: Qwen/Qwen2.5-0.5B-Instruct
+  gpu: 0
+  cpu: "1"
+  memory: 6Gi
+  warmupRequests:
+    - promptTokens: 1024   # the traffic's median prompt
+      maxTokens: 128
+      stream: true
+```
+
 ### `FleetService` — multi-node orchestration under preemption
 
 ```yaml
