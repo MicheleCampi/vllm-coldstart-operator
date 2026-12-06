@@ -146,3 +146,24 @@ shape too (`promptTokens: 2, maxTokens: 32`). H4 unchanged. New, fixed
 before run 2: **H4b** the first request after Ready takes at most 1.5x the
 second, on each of the three versions. The verdict of the protocol run
 stands; run 2 is reported next to it, never in its place.
+
+## Amendment 3 (2026-12-06 10:50 UTC, after run 2 of the vLLM row, before run 3)
+
+Run 2 (db22d94): **H4b refuted.** With the short shape warmed too, the
+first request after Ready still took 2.06x (v0.34.0, Intel 6973P-C), 2.38x
+(v0.32.0, Intel 8370C) and 3.03x (v0.33.0, AMD EPYC 7763) the second; all
+Ready, 200, 0 restarts. So the shape was not the cause. Reading the probe
+(`WARMUP_SHAPED_SCRIPT`, src/main.rs): the requests of `warmupRequests`
+are sent with `temperature: 0`, greedy. The default probe, the clients of
+this row and of the first-request job, and real clients sample with the
+server's defaults (for Qwen2.5 the model's generation config: temperature
+0.7, top-k 20, repetition penalty 1.1). The ADR-0031 experiment measured
+greedy clients (`hack/warmup-shape/measure.py`, temperature 0), so it could
+not see a cold sampling path. The CI job with the default probe on the same
+AMD CPU: first request 3.99 s.
+
+Change for run 3: the shaped warmup sets no sampling parameter (it samples
+with the server's defaults, as clients do; unit test); the vLLM row is
+otherwise run 2's. Fixed before run 3: **H4c** the first request after Ready
+takes at most 1.5x the second on each of the three versions. If H4c is
+refuted, the defect stays open and is said in the CHANGELOG and ADR-0031.

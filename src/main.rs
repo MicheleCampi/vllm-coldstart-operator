@@ -134,6 +134,10 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
 /// API. All of them share one 110 s deadline, inside the probe's 120 s
 /// timeout; any error exits non-zero and the probe retries. The prompt is
 /// built in the pod, so a long prompt does not grow the pod template.
+/// No sampling parameter is set: the requests sample with the server's
+/// defaults, as clients do. v0.21.0 sent temperature 0, which left the
+/// sampling path cold (ADR-0032 amendment 3: the first sampled request after
+/// Ready took 2-3x the second).
 const WARMUP_SHAPED_SCRIPT: &str = r#"import json, os, sys, time, urllib.request as u
 end = time.monotonic() + 110
 h = {"Content-Type": "application/json"}
@@ -149,7 +153,7 @@ for r in json.loads(sys.argv[1]):
     p = " ".join(w[i % len(w)] for i in range(r["promptTokens"]))
     n = r["maxTokens"]
     d = {"model": m, "max_tokens": n, "min_tokens": n, "ignore_eos": True,
-         "temperature": 0, "stream": bool(r.get("stream"))}
+         "stream": bool(r.get("stream"))}
     if r.get("api") == "ChatCompletions":
         path, d["messages"] = "/v1/chat/completions", [{"role": "user", "content": p}]
     else:
@@ -1029,6 +1033,11 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
             "time.monotonic() + 110",
         ] {
             assert!(cmd[2].contains(needle), "script lacks {needle}");
+        }
+        // The warmup samples as clients do: no greedy or other sampling
+        // override (ADR-0032 amendment 3).
+        for needle in ["temperature", "top_p", "top_k", "seed"] {
+            assert!(!cmd[2].contains(needle), "script sets {needle}");
         }
         let args: serde_json::Value = serde_json::from_str(&cmd[3]).unwrap();
         assert_eq!(
