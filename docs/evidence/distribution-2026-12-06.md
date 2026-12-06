@@ -116,24 +116,40 @@ run.
   AVX2-only CPU the first request went from 13.0 s to 3.9 s. H4's 8 s
   objective is met on all three in this run.
 
-## H5: supply chain (dry run on the pull request; release run pending)
+## H5: supply chain
 
-Each run of the chart job on the pull request (`hack/distribution/publish-chart.sh`,
-local registry, no Rekor upload) passed: the packaged chart renders the
-operator image by digest; pushed; cosign keyless signature with the
-workflow's identity (`release-image.yml@refs/pull/105/merge`) verified;
-**another identity refused; the same chart re-pushed by hand to another
-registry refused**; Artifact Hub metadata pushed and read back. On the
-release tag the same script runs against ghcr.io with the Rekor upload, plus
-the provenance attestation, `gh attestation verify` on the chart, and a
-check that the published chart pins the image digest of that run, whose own
-provenance is verified. H5 is judged on that run and recorded here after
-the tag.
+Dry run on every pull request run (`hack/distribution/publish-chart.sh`,
+local registry, no Rekor upload): passed each time, negative controls
+included.
+
+**Release run 47646577874 (tag v0.22.0, commit 39b7541): H5 holds.**
+
+- Tag, `Cargo.toml` and chart agree on 0.22.0.
+- The packaged chart renders the operator image by the digest that run
+  built, `sha256:6dc1757bf048b9665868cbcdddb63dd0717594555f65a845baa4d05480713783`.
+- Pushed `ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.22.0@sha256:6eeb27f48dac2f35528729813e9ba38c31ef8968905610f2d9eef7a9c95b1b50`.
+- `cosign verify` passes with the identity
+  `^https://github\.com/MicheleCampi/vllm-coldstart-operator/\.github/workflows/release-image\.yml@refs/tags/v0\.22\.0$`
+  and the GitHub Actions issuer; the signature is the tag
+  `sha256-6eeb27f4....sig` in the chart's repository.
+- Negative controls: another identity refused; the same chart re-pushed by
+  hand to a local registry refused.
+- `gh attestation verify` passes on the chart; the published chart's
+  `image.digest` equals the image digest of the run, and that image's own
+  provenance verifies.
+- The GHCR package was public from the first push (anonymous pull, HTTP
+  200): no manual visibility change was needed.
+- The quickstart in published mode (run 47646577756, the page unchanged,
+  chart from ghcr.io): first completion in 172.6 s (control plane 54.2 s),
+  AMD EPYC 9V74.
 
 ## H6: Artifact Hub
 
-Pending the registration of the repository by the owner and the metadata
-push; recorded here as seen on the package page.
+Repository registered by the owner on 2026-12-06 (ID
+`177bb0f8-3a13-47b1-bb29-cd4acd433a32`, kind Helm charts, URL
+`oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator`). Pending: the
+metadata push (workflow `artifacthub metadata`) and Artifact Hub's first
+processing; the package page is recorded here as seen.
 
 ## Limits
 

@@ -3,5 +3,5 @@
 # artifacthub.io by the "artifacthub metadata" workflow (on demand). Its
 # repositoryID, given by Artifact Hub when the repository is registered,
 # proves the publisher owns the registry path ("Verified publisher").
-# Until it is set the workflow refuses to push.
-repositoryID: ""
+# Registered on artifacthub.io on 2026-12-06.
+repositoryID: 177bb0f8-3a13-47b1-bb29-cd4acd433a32
