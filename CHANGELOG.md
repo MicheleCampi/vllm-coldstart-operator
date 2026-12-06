@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-06
+### Added
+- **The chart is published to `oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator`, signed and attested** (ADR-0032). `release-image.yml` pushes it on a release tag after the image, pins the image by the digest that run built (`image.digest`, new value), signs it with cosign keyless (the image's identity: this workflow at the tag) and attaches SLSA build provenance; the job verifies both and runs negative controls (another identity, an unsigned copy). A pull request runs the same steps against a local registry without publishing.
+- Artifact Hub metadata: `artifacthub.io/*` annotations, chart README, `values.schema.json` (unknown keys and `replicaCount` above 1 rejected), `NOTES.txt`; `artifacthub-repo.yml` and the on-demand workflow `artifacthub metadata`.
+- `docs/QUICKSTART.md`, run as written by the new workflow `quickstart` (pull requests on the chart or the page; release tags and weekly against the published chart).
+- Compatibility matrix, workflow `compatibility` and `docs/COMPATIBILITY.md`: Kubernetes 1.34-1.37 x Helm 4.3 and 3.22, upgrade from the previous release without rolling a service, vLLM CPU v0.32.0-v0.34.0. `kubeVersion: ">=1.34.0-0"`.
+### Changed
+- **`example.enabled` defaults to `false`**: the chart installs the operator and its CRDs, no workload.
+- CI installs Helm 4.3.2 (was 3.21.0).
+### Upgrading
+- No CRD change and no pod rolls (tested by the `compatibility` workflow from 0.21.0).
+- If you relied on the example `VllmService`, set `example.enabled=true`, or `helm upgrade` deletes it.
+- Releases from this one on can be installed from the OCI registry instead of the git checkout.
+
 ## [0.21.0] — 2026-12-06
 ### Added
 - **`spec.warmupRequests`, a warmup with the shape of real traffic** (ADR-0031). Up to 4 requests the startup probe sends before a serving pod can be Ready: API (`Completions` or `ChatCompletions`), prompt length (`promptTokens`, words built in the pod), output tokens (`maxTokens`, exact) and `stream`. They share one 110 s deadline per probe attempt; a failed attempt retries and the server keeps what it warmed. The CRD bounds the list (4 items, 1-131072 and 1-8192 tokens, the API enum); a new CI step checks the API server applies them. Measured on kind (`docs/evidence/warmup-shape-2026-12-05.md`, protocol written before the runs; vLLM CPU v0.34.0, Qwen2.5-0.5B, 1087-token streamed prompt, 128 tokens): without the field the first request waited 1.98-2.37 x the steady time to first token (Intel AMX 1.8 s against 0.9 s; AMD AVX2 173-185 s against 78 s); with it 1.00-1.12 x. The price is time to Ready: +8 s on Intel, +290 s on AMD.

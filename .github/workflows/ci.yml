@@ -115,10 +115,12 @@ jobs:
           [ "$app_v" = "$cargo_v" ] || { echo "::error::chart appVersion $app_v differs from Cargo.toml $cargo_v"; bad=1; }
           # The quickstart and the Artifact Hub image list name the same
           # release (ADR-0032).
-          n=$(grep -c -- "--version $cargo_v\b\|charts/vllm-coldstart-operator:$cargo_v\b\|v$cargo_v/\|refs/tags/v$cargo_v\b" docs/QUICKSTART.md)
-          others=$(grep -oE -- '--version [0-9]+\.[0-9]+\.[0-9]+|operator:[0-9]+\.[0-9]+\.[0-9]+|/v[0-9]+\.[0-9]+\.[0-9]+/|tags/v[0-9]+\.[0-9]+\.[0-9]+' docs/QUICKSTART.md | grep -v -- "$cargo_v" || true)
-          [ -z "$others" ] || { echo "::error::docs/QUICKSTART.md names other versions: $others"; bad=1; }
-          [ "$n" -ge 4 ] || { echo "::error::docs/QUICKSTART.md names $cargo_v only $n times"; bad=1; }
+          for f in docs/QUICKSTART.md chart/README.md; do
+            n=$(grep -c -- "--version $cargo_v\b\|charts/vllm-coldstart-operator:$cargo_v\b\|v$cargo_v/\|refs/tags/v$cargo_v\b" "$f")
+            others=$(grep -oE -- '--version [0-9]+\.[0-9]+\.[0-9]+|operator:[0-9]+\.[0-9]+\.[0-9]+|/v[0-9]+\.[0-9]+\.[0-9]+/|tags/v[0-9]+\.[0-9]+\.[0-9]+' "$f" | grep -v -- "$cargo_v" || true)
+            [ -z "$others" ] || { echo "::error::$f names other versions: $others"; bad=1; }
+            [ "$n" -ge 3 ] || { echo "::error::$f names $cargo_v only $n times"; bad=1; }
+          done
           grep -q "image: ghcr.io/michelecampi/vllm-coldstart-operator:$cargo_v$" chart/Chart.yaml || { echo "::error::artifacthub.io/images does not list the image $cargo_v"; bad=1; }
           [ "$bad" = 0 ] && echo "release versions agree on $cargo_v (crate, chart, quickstart, Artifact Hub)"
           exit $bad

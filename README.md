@@ -178,45 +178,32 @@ Built on kube-rs 5.x, k8s-openapi 0.29 (Kubernetes 1.36 API, the version of the 
 
 ## Install a release
 
-From `v0.4.0`, a release tag carries a chart whose default image is the
-operator built from the same commit, and CI and the release workflow check
-that the crate, the chart and the tag agree. With Docker, [kind](https://kind.sigs.k8s.io/), `kubectl`
-and Helm:
+From `v0.22.0` the chart is published to an OCI registry, signed and
+attested by the release workflow that builds the image it pins by digest
+(ADR-0032):
 
 ```bash
-kind create cluster --name vcso-release
-git clone --branch v0.9.0 --depth 1 https://github.com/MicheleCampi/vllm-coldstart-operator
-helm install vcso ./vllm-coldstart-operator/chart \
-  --namespace vllm-system --create-namespace --wait
-kubectl wait vllmservice/ci-placeholder -n vllm-system \
-  --for=jsonpath='{.status.phase}'=Ready --timeout=120s
-kubectl get vllmservice ci-placeholder -n vllm-system \
-  -o jsonpath='{.status.phase}: {.status.message}{"\n"}'
-# Ready: 1/1 replicas ready and warm
+helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
+  --version 0.22.0 --namespace vllm-system --create-namespace --wait
 ```
+
+It installs the operator and its three CRDs, and no workload. The
+[quickstart](docs/QUICKSTART.md) goes from an empty laptop to a completion
+served by vLLM on CPU through the operator; CI runs its commands as written
+([`quickstart.yml`](.github/workflows/quickstart.yml)). How to verify the
+signature and the provenance of the chart and the image is in the same page.
+The Kubernetes, Helm and vLLM versions tested together, and the upgrade from
+the previous release, are in [COMPATIBILITY.md](docs/COMPATIBILITY.md)
+([`compat.yml`](.github/workflows/compat.yml), on every chart change and
+weekly).
 
 To upgrade, apply the release's CRDs before `helm upgrade`, since Helm does
 not update them; each release's steps are under "Upgrading" in
-[CHANGELOG.md](CHANGELOG.md).
+[CHANGELOG.md](CHANGELOG.md). Releases before `v0.22.0` are installed from
+the `chart/` directory of their git tag.
 
-The chart's defaults install the operator, its three CRDs and one
-VllmService, `ci-placeholder`: a `pause` container with no GPU and no health
-endpoint, which is Ready as soon as its pod runs. It exercises the control
-plane (reconcile, status, ownership), not inference. Verified on kind v0.30.0
-(Kubernetes v1.34.0) with Helm v3.21.0 and kubectl v1.36.1, running
-operator image `0.9.0`, on 2026-11-08.
-On Kubernetes 1.34.0, the default node image of kind v0.30.0, registering
-the CRDs prints `unrecognized format` warnings for their `int32`, `int64`,
-`float` and `double` fields. That release warned on integer and number formats by
-mistake; 1.34.1 fixed it ([kubernetes#133901](https://github.com/kubernetes/kubernetes/pull/133901)),
-and on a 1.34.2 node the same CRDs register without warnings. The install
-completes either way.
-
-For GPU serving, override `example` in `chart/values.yaml` or apply
-[`deploy/examples/qwen-7b.yaml`](deploy/examples/qwen-7b.yaml) on a cluster
-with NVIDIA GPUs and the device plugin. Upgrading from 0.3.0: apply
-`chart/crds/crd.yaml` from the new tag first, since Helm does not update CRDs
-on upgrade.
+For GPU serving, apply [`deploy/examples/qwen-7b.yaml`](deploy/examples/qwen-7b.yaml)
+on a cluster with NVIDIA GPUs and the device plugin.
 
 ## Try it locally
 

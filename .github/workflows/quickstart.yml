@@ -173,7 +173,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, json
-          rows = [json.loads(open(p).read()) for p in sorted(glob.glob("results/*/result.json"))]
+          rows = [json.loads(open(p).read()) for p in sorted(glob.glob("results/**/result.json", recursive=True))]
           for r in rows:
               print(json.dumps(r))
           if not rows:

@@ -80,7 +80,7 @@ jobs:
           - v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
         helm:
           - {version: v4.3.2, sha256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983}
-          - {version: v3.22.2, sha256: unpinned}
+          - {version: v3.22.1, sha256: unpinned}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,7 +109,7 @@ jobs:
         run: |
           mkdir -p cell
           python3 -c 'import json,sys; print(json.dumps({"k8s": sys.argv[1].split("@")[0], "helm": sys.argv[2], "ok": sys.argv[3] == "success"}))' \
-            "${{ matrix.k8s }}" "${{ matrix.helm.version }}" "${{ job.status }}" | tee cell/result.json
+            "${{ matrix.k8s }}" "${{ matrix.helm.version }}" "${{ job.status }}" | tee cell/k8s-result.json
       - name: Cluster state on failure
         if: failure()
         timeout-minutes: 3
@@ -269,8 +269,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, json, os
-          cells = [json.load(open(p)) for p in sorted(glob.glob("results/k8s-*/result.json"))]
-          vllm = [json.load(open(p)) for p in sorted(glob.glob("results/vllm-*/vllm-result.json"))]
+          cells = [json.load(open(p)) for p in sorted(glob.glob("results/**/k8s-result.json", recursive=True))]
+          vllm = [json.load(open(p)) for p in sorted(glob.glob("results/**/vllm-result.json", recursive=True))]
           print("| Kubernetes | Helm | control plane |")
           print("|---|---|---|")
           for c in sorted(cells, key=lambda c: (c["k8s"], c["helm"])):

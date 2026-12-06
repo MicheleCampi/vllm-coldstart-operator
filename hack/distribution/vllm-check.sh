@@ -45,7 +45,7 @@ while [ $((SECONDS - t0)) -lt 900 ]; do
 done
 ready_s=$((SECONDS - t0))
 cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
-isa=$(grep -m1 -o -w -E 'amx_bf16|avx512f' /proc/cpuinfo | sort -u | paste -sd, -)
+isa=$(grep -o -w -E 'amx_bf16|avx512f' /proc/cpuinfo | sort -u | paste -sd, - || true)
 first='{"code": 0, "s": null}' again="$first"
 if [ "$phase" = Ready ]; then
   k port-forward svc/compat 8001:8000 > /dev/null 2>&1 &
