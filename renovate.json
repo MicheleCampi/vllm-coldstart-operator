@@ -43,6 +43,13 @@
       "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
       "matchStrings": ["_IMAGE: (?<depName>[^:@\\s]+/[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Images the operator puts in pods, pinned by tag and digest in src/main.rs (ADR-0033 fetch and verify)",
+      "managerFilePatterns": ["/^src/main\\.rs$/"],
+      "matchStrings": ["const MODEL_[A-Z]+_IMAGE: &str = \"(?<depName>[^:@\"]+/[^:@\"]+):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]{64})\";"],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -62,6 +69,12 @@
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?<compatibility>-x86_64)?$",
       "groupName": "vLLM image",
       "prBodyNotes": ["The `first request after Ready on vLLM CPU` job is the test. Every latency number in README, CHANGELOG and ADRs states the vLLM version it was measured on: say which still hold."]
+    },
+    {
+      "description": "ADR-0033: the model verifier. A new model_signing release changes what the pods accept: read its CHANGELOG (signature formats, security fixes) and run the model signature workflow before merging",
+      "matchPackageNames": ["ghcr.io/sigstore/model-transparency-cli"],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?<compatibility>-minimal)?$",
+      "dependencyDashboardApproval": true
     },
     {
       "description": "kube and k8s-openapi move together (the k8s-openapi feature names the Kubernetes version)",

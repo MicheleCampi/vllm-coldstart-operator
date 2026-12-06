@@ -35,6 +35,9 @@ use serde::{Deserialize, Serialize};
 #[schemars(extend("x-kubernetes-validations" = [{
     "rule": "!has(self.cpuPolicy) || self.cpuPolicy != 'Exclusive' || (has(self.cpu) && has(self.memory) && isQuantity(self.cpu) && quantity(self.cpu).isInteger() && quantity(self.cpu).isGreaterThan(quantity('0')))",
     "message": "cpuPolicy Exclusive needs cpu as whole cores written as an integer (e.g. \"2\", not \"2000m\") and memory set"
+}, {
+    "rule": "!has(self.modelSignature) || (self.model.startsWith('s3://') && self.model.size() > 5)",
+    "message": "modelSignature needs model as an s3:// location (ADR-0033): the operator copies the weights from there and verifies the copy"
 }]))]
 pub struct VllmServiceSpec {
     /// HuggingFace model id to serve, e.g. "Qwen/Qwen2.5-7B-Instruct".
@@ -162,6 +165,21 @@ pub struct VllmServiceSpec {
         regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
     )]
     pub service_account_name: Option<String>,
+    /// Weights run only if their OpenSSF Model Signing (OMS) signature
+    /// verifies (ADR-0033). The model must be an `s3://` location holding
+    /// the weights and the signature, `model.sig`, made by
+    /// `model_signing sign sigstore`. Two init containers run before the
+    /// server: one copies the location into a volume of the pod, one checks
+    /// the copy against the signature and the expected signer (Sigstore
+    /// keyless: certificate identity and OIDC issuer). A missing signature,
+    /// another signer, or any file changed, added or removed since signing
+    /// stops the pod before vLLM starts. vLLM then serves the verified copy,
+    /// read only, so the bytes it loads are the bytes that were checked.
+    /// The copy takes room on the node: up to `sizeLimit`. The served model
+    /// id stays `model` (`--served-model-name`). Unset (the default): vLLM
+    /// reads `model` directly, as before, and nothing rolls on upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_signature: Option<ModelSignature>,
     /// Latency objective the team declares for this service. Unset: the
     /// platform-wide objective applies (ADR-0013: TTFT <= 1s for 95%).
     /// Bounds are enforced by the API server through the CRD schema.
@@ -191,6 +209,34 @@ pub struct VllmServiceSpec {
     /// constraint. Ignored when `nodeName` pins the replica.
     #[serde(default)]
     pub zone_spread: ZoneSpread,
+}
+
+/// OIDC issuer of GitHub Actions: the default signer of `modelSignature`.
+pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+fn default_signature_issuer() -> String {
+    GITHUB_ACTIONS_ISSUER.to_string()
+}
+
+/// Who must have signed the weights (ADR-0033), Sigstore keyless.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSignature {
+    /// Identity in the signing certificate, compared exactly. For a GitHub
+    /// Actions workflow: `https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>`,
+    /// e.g. the staging workflow on `refs/heads/main`.
+    #[schemars(length(min = 1, max = 1024))]
+    pub identity: String,
+    /// OIDC issuer of that identity. Default: GitHub Actions
+    /// (`https://token.actions.githubusercontent.com`).
+    #[serde(default = "default_signature_issuer")]
+    #[schemars(length(min = 1, max = 1024), regex(pattern = r"^https://"))]
+    pub issuer: String,
+    /// Most room the verified copy may take on the node, as a Kubernetes
+    /// quantity (e.g. "2Gi"). A copy that grows past it gets the pod
+    /// evicted. Unset: no limit beyond the node's free ephemeral storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_limit: Option<String>,
 }
 
 /// How a serving replica holds its CPU (ADR-0029).

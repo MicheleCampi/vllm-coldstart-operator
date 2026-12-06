@@ -1,0 +1,166 @@
+name: model signature
+
+# ADR-0033 experiment and gate (hack/model-signature/README.md, protocol
+# written before the first run): weights signed with OpenSSF Model Signing
+# (Sigstore keyless, this job's OIDC identity) are fetched, verified and
+# served by the pods spec.modelSignature builds; unsigned, changed, added,
+# removed files, another signer and an unreachable Sigstore are refused
+# before vLLM starts. Runs on pull requests that touch the pod builder, the
+# CRD or this test, and on demand. Evidence: docs/evidence/model-signature-*.md.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src/main.rs
+      - src/lib.rs
+      - deploy/crd.yaml
+      - hack/model-signature/**
+      - .github/workflows/model-signature.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-signature-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+  VLLM_CPU_IMAGE: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+  MODEL: Qwen/Qwen2.5-0.5B-Instruct
+  MODEL_REVISION: 7ae557604adf67be50417f59c2c2f167def9a775
+
+jobs:
+  model-signature:
+    name: signed weights served, tampered and unsigned refused (kind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # id-token: write to sign the test model keyless as this job;
+    # packages: write for the GHCR mirror of the vLLM CPU image (as ci.yml).
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-e2e-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build operator
+        run: cargo build --bins
+
+      - name: Pull the vLLM CPU image from the project's mirror
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          digest=${VLLM_CPU_IMAGE##*@}
+          repo=${VLLM_CPU_IMAGE%@*}
+          src=${repo%:*}@$digest
+          mirror=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vllm-cpu-mirror
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull -q "$mirror@$digest"; then
+            for i in 1 2 3; do
+              skopeo copy --all --preserve-digests --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+                "docker://$src" "docker://$mirror:${repo##*:}" && break
+              echo "mirror copy attempt $i failed, retrying in $((60 * i)) s"
+              sleep $((60 * i))
+            done
+            docker pull -q "$mirror@$digest"
+          fi
+          docker tag "$mirror@$digest" vllm-cpu-ci:pinned
+          docker logout ghcr.io
+
+      - name: Restore the model from the Actions cache
+        id: model-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/hf-cache
+          key: hf-qwen2.5-0.5b-instruct-${{ env.MODEL_REVISION }}
+
+      - name: Fetch the model at the pinned commit (bounded, one line per attempt)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: HF_CACHE=$HOME/hf-cache bash hack/first-request/fetch-model.sh vllm-cpu-ci:pinned
+
+      - name: Create kind cluster
+        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa # v1.15.1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          cluster_name: model-signature
+
+      - name: Load the image, install the CRD, start the operator
+        run: |
+          kind load docker-image vllm-cpu-ci:pinned --name model-signature
+          kubectl apply -f deploy/crd.yaml
+          kubectl wait --for=condition=Established crd/vllmservices.inference.michelecampi.dev --timeout=30s
+          ./target/debug/vllm-coldstart-operator > operator.log 2>&1 &
+          echo $! > operator.pid
+
+      - name: Runner CPU
+        run: |
+          cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+          isa=$(grep -m1 -o -w -E 'amx_bf16|avx512f' /proc/cpuinfo | sort -u | paste -sd, -)
+          echo "cpu: $cpu (${isa:-avx2 only}), $(nproc) cpus, $(free -g | awk '/Mem/{print $2}') GiB, disk free $(df -h / | awk 'NR==2{print $4}')" | tee cpu.txt
+
+      - name: Sign the model as this job, make the variants, fill the store
+        env: {HF_CACHE: "/home/runner/hf-cache", WORK: "/tmp/model-signature"}
+        run: bash hack/model-signature/run.sh prepare
+
+      - name: Refusal cases N1-N8 (no vLLM start expected, N7 admitted)
+        env: {IMAGE: "vllm-cpu-ci:pinned", WORK: "/tmp/model-signature", OUT: "/tmp/model-signature/results.jsonl"}
+        run: bash hack/model-signature/run.sh refuse
+
+      - name: Serving reps, signed (S) and unsigned baseline (U)
+        env: {IMAGE: "vllm-cpu-ci:pinned", WORK: "/tmp/model-signature", OUT: "/tmp/model-signature/results.jsonl", ORDER: SUSUSU}
+        run: bash hack/model-signature/run.sh serve
+
+      - name: Report (H1-H6 as written in the protocol)
+        if: always()
+        run: |
+          f=/tmp/model-signature/results.jsonl
+          [ -s "$f" ] || exit 0
+          cat cpu.txt; cat "$f"
+          python3 hack/model-signature/report.py "$f" | tee report.md
+          { cat cpu.txt; echo; cat report.md; } >> "$GITHUB_STEP_SUMMARY"
+          # The gate: H1, H2 and H5 must hold (H3, H4 are measurements).
+          ! grep -E '^- H(1|2|5) .*REFUTED' report.md
+
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          kubectl get vllmservices,pods -o wide || true
+          kubectl describe pods | tail -80 || true
+          tail -50 operator.log || true
+          docker logs s3 2>&1 | tail -20 || true
+
+      - name: Upload results and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: model-signature
+          path: |
+            /tmp/model-signature/results.jsonl
+            /tmp/model-signature/vllm-*.log
+            /tmp/model-signature/completion-*.json
+            /tmp/model-signature/m/good/model.sig
+            cpu.txt
+            report.md
+            operator.log
+          if-no-files-found: ignore
+
+      - name: Make the model cache readable for the cache save
+        if: always() && steps.model-cache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$(id -u):$(id -g)" "$HOME/hf-cache"

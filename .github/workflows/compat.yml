@@ -34,7 +34,7 @@ env:
   KIND_VERSION: v0.33.0
   KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
   # The previous release, for the upgrade job.
-  PREV_TAG: v0.21.0
+  PREV_TAG: v0.22.0
   MODEL: Qwen/Qwen2.5-0.5B-Instruct
   MODEL_REVISION: 7ae557604adf67be50417f59c2c2f167def9a775
 
