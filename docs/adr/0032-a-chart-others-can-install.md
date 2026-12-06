@@ -2,8 +2,8 @@
 
 Status: Accepted; protocol `hack/distribution/README.md` committed before
 the first run, three amendments; H1, H2, H3, H4c hold, H4 and H4b refuted
-(`docs/evidence/distribution-2026-12-06.md`); H5 on the release run, H6
-after the Artifact Hub registration
+(`docs/evidence/distribution-2026-12-06.md`); H5 holds on the release run,
+H6 holds on Artifact Hub (maintainers not shown: no email)
 Date: 2026-12-06
 
 ## Context
