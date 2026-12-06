@@ -112,3 +112,15 @@ advance which Kubernetes and vLLM versions were tested?
   and the model (their sizes are recorded in the run).
 - Helm does not upgrade CRDs (`crds/`): the upgrade path stays "apply the
   release's CRDs first", tested, not removed.
+
+## Amendment 1 (2026-12-06 10:05 UTC, after the first CI run, before the protocol run)
+
+GitHub runs `workflow_dispatch` only for workflows already on the default
+branch, and `quickstart.yml` is new in this pull request, so the protocol
+run cannot be dispatched before the merge. Change: on a pull request the
+quickstart job runs 3 reps (3 fresh runners) in built mode; the protocol
+run for H1 and H2 is the pull request run of the commit that is merged. The
+1-rep run of 44b1a59 (control plane 48.6 s, first completion 141.9 s, Intel
+Xeon 6975P-C) is published as measured. Helm 3: 3.22.2, announced for
+2026-11-11, is not on get.helm.sh, so the Helm 3 column is 3.22.1, pinned
+from get.helm.sh's own checksum. Hypotheses and thresholds are unchanged.
