@@ -32,7 +32,9 @@ prepare() {
   rm -rf "$WORK/m" && mkdir -p "$WORK/m"
   # Out of the cache's symlinks: OMS refuses symlinks by default.
   sudo cp -rL "$snap/." "$WORK/m/good"
-  sudo chown -R "$(id -u):$(id -g)" "$WORK/m"
+  # The cache keeps blobs read only (model.safetensors r--r--r--): the
+  # variants below change files in their copies.
+  sudo chown -R "$(id -u):$(id -g)" "$WORK/m" && chmod -R u+w "$WORK/m"
   ls -l "$WORK/m/good"
   # Sign once, before any upload, as the staging workflow does.
   docker run --rm -v "$WORK/m/good:/m" -e GITHUB_ACTIONS -e ACTIONS_ID_TOKEN_REQUEST_URL \
