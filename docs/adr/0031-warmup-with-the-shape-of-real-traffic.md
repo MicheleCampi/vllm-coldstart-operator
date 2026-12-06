@@ -98,3 +98,17 @@ prompt tokens streamed, 128 output tokens:
 So the option is worth setting where a pod joins a service already
 serving (rolling update, scale-out, node replacement), and is not a cut in
 waiting for a scale from zero, where the client waits for Ready anyway.
+
+## Postscript 2026-12-06: the warmup was greedy, clients sample
+
+The compatibility matrix of ADR-0032 found that a first request after Ready
+still took 2.1-3.1x the second with `warmupRequests` set, even when the
+list included that request's shape. The warmup sent its requests with
+`temperature: 0`; clients, and the default probe, sample with the server's
+defaults (for Qwen2.5: temperature 0.7, top-k 20, repetition penalty 1.1),
+so the sampling path stayed cold. This experiment measured greedy clients
+(`hack/warmup-shape/measure.py`), so its results hold for greedy clients
+and could not show it. From 0.22.0 the warmup sets no sampling parameter:
+first/second 1.00-1.02 on vLLM v0.32.0-v0.34.0
+(`docs/evidence/distribution-2026-12-06.md`). The evidence above is not
+changed.

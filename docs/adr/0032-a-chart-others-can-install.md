@@ -1,7 +1,9 @@
 # ADR-0032: A chart others can install
 
-Status: Proposed; protocol `hack/distribution/README.md` committed before
-the first run
+Status: Accepted; protocol `hack/distribution/README.md` committed before
+the first run, three amendments; H1, H2, H3, H4c hold, H4 and H4b refuted
+(`docs/evidence/distribution-2026-12-06.md`); H5 on the release run, H6
+after the Artifact Hub registration
 Date: 2026-12-06
 
 ## Context
@@ -81,6 +83,10 @@ CRDs, on release tags, and weekly.
 
 - Version 0.22.0: a new value (`image.digest`) and a changed default
   (`example.enabled`). A user who relied on the example sets it back on.
+- The matrix found a defect of 0.21.0: the warmup of `warmupRequests` was
+  greedy, clients sample, and the first sampled request after Ready paid
+  2-3x. Fixed in 0.22.0 (postscript of ADR-0031). Testing the operator the
+  way a stranger would use it is what found it.
 - The GHCR chart package is created private, like any new package of a
   personal account: the owner makes it public once, after the first push.
 - Artifact Hub listing needs one manual registration; until then the chart

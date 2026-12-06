@@ -12,11 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Artifact Hub metadata: `artifacthub.io/*` annotations, chart README, `values.schema.json` (unknown keys and `replicaCount` above 1 rejected), `NOTES.txt`; `artifacthub-repo.yml` and the on-demand workflow `artifacthub metadata`.
 - `docs/QUICKSTART.md`, run as written by the new workflow `quickstart` (pull requests on the chart or the page; release tags and weekly against the published chart).
 - Compatibility matrix, workflow `compatibility` and `docs/COMPATIBILITY.md`: Kubernetes 1.34-1.37 x Helm 4.3 and 3.22, upgrade from the previous release without rolling a service, vLLM CPU v0.32.0-v0.34.0. `kubeVersion: ">=1.34.0-0"`.
+### Fixed
+- **`warmupRequests` now warms the sampling path** (ADR-0032 amendment 3). In 0.21.0 its requests were greedy (`temperature: 0`), while clients sample with the server's defaults, so the first sampled request after Ready still paid a one-time cost: 2.1-3.1x the second (12.8-13.0 s against 4.1-4.6 s on an AVX2-only CPU). The warmup now sets no sampling parameter; the compatibility run measured 1.00-1.02x on vLLM v0.32.0-v0.34.0. Without `warmupRequests` nothing changes (the default probe already sampled).
 ### Changed
 - **`example.enabled` defaults to `false`**: the chart installs the operator and its CRDs, no workload.
 - CI installs Helm 4.3.2 (was 3.21.0).
 ### Upgrading
-- No CRD change and no pod rolls (tested by the `compatibility` workflow from 0.21.0).
+- No CRD change. Services without `warmupRequests` do not roll (tested by the `compatibility` workflow from 0.21.0); services with `warmupRequests` roll once (new probe command).
 - If you relied on the example `VllmService`, set `example.enabled=true`, or `helm upgrade` deletes it.
 - Releases from this one on can be installed from the OCI registry instead of the git checkout.
 

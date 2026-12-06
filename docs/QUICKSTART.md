@@ -38,8 +38,12 @@ What happens:
 
 How long it takes is measured in CI on every change to this page, the
 chart or the example, by running the block above as written
-([`quickstart.yml`](../.github/workflows/quickstart.yml)); the measured
-times are in [docs/evidence](evidence/).
+([`quickstart.yml`](../.github/workflows/quickstart.yml)). On GitHub's
+4-CPU runners, from `kind create cluster` to the completion: 135-166 s on
+CPUs with AVX-512, 290 s on an AVX2-only CPU; the operator is running after
+about 50 s ([evidence](evidence/distribution-2026-12-06.md)). Most of the
+rest is the image and model downloads and the vLLM start, so a slower link
+takes longer.
 
 ## Verify what you installed (optional)
 
