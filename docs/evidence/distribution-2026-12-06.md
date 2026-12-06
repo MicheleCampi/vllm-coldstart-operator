@@ -147,9 +147,33 @@ included.
 
 Repository registered by the owner on 2026-12-06 (ID
 `177bb0f8-3a13-47b1-bb29-cd4acd433a32`, kind Helm charts, URL
-`oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator`). Pending: the
-metadata push (workflow `artifacthub metadata`) and Artifact Hub's first
-processing; the package page is recorded here as seen.
+`oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator`).
+Metadata pushed by the `artifacthub metadata` workflow (run 47651851260,
+12:54Z): `artifacthub-repo.yml` under the tag `artifacthub.io`,
+`sha256:6a485f89ea106046565d97523a17aff491e5bbdf0e43a43fa698310de5c28ae9`.
+
+**Seen at 13:30Z (owner's control panel, and the public API
+`/api/v1/packages/helm/vllm-coldstart-operator/vllm-coldstart-operator`):
+H6 holds; one gap found.**
+
+- Last processing and last security scan: both green, no processing error.
+- Version 0.22.0, app version 0.22.0, not prerelease.
+- Signed: `signed: true`, signatures `cosign`.
+- Verified publisher: `true` (the badge shows on the repository).
+- CRDs: VllmService, FleetService, NodeState, with the `qwen-0-5b-cpu`
+  example.
+- Values schema: `has_values_schema: true`.
+- Operator, capabilities Basic Install, license Apache-2.0, category AI /
+  Machine learning, the four links, README, three change entries.
+- Image: `ghcr.io/michelecampi/vllm-coldstart-operator:0.22.0@sha256:6dc1757b...`
+  (the digest the release run built). Security report: 0 findings at every
+  severity.
+- **Gap: no maintainers on the page.** `Chart.yaml` lists one maintainer
+  with a name and a URL, but Artifact Hub's Helm tracker keeps a maintainer
+  only if it has an email (`internal/tracker/source/helm/helm.go`,
+  `if entry.Email != ""`). Artifact Hub raises no warning for it, so H6
+  holds as written; the field is still missing for a reader. Fix in the
+  next chart release: an `email` on the maintainer.
 
 ## Limits
 

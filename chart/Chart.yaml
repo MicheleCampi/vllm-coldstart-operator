@@ -20,6 +20,7 @@ keywords:
   - autoscaling
 maintainers:
   - name: Michele Campi
+    email: 215741962+MicheleCampi@users.noreply.github.com
     url: https://github.com/MicheleCampi
 annotations:
   # Artifact Hub (https://artifacthub.io/docs/topics/annotations/helm/).
