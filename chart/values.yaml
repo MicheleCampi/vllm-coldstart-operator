@@ -9,6 +9,11 @@ image:
   #    from the same commit install together. Set it only to run another
   #    image on purpose.
   tag: ""
+  # -- Image digest (sha256:...). Set, the image is repository:tag@digest,
+  #    so the reference cannot move. Empty in git; the chart published to
+  #    oci://ghcr.io/michelecampi/charts carries the digest its release
+  #    workflow built (ADR-0032).
+  digest: ""
   pullPolicy: IfNotPresent
   # -- Full image reference, takes precedence. Written by ArgoCD Image Updater
   #    only where argocd/imageupdater.yaml is deployed.
@@ -45,12 +50,14 @@ rbac:
   #    controller watches VllmServices in ALL namespaces (Api::all), so
   #    namespaced RBAC is insufficient.
   create: true
-# -- Ship an example VllmService alongside the operator. The default is the
-#    GPU-less CI placeholder, so `helm install` on a kind cluster exercises
-#    the full reconcile->status->Ready loop without a GPU. For a real
-#    deployment, override with the qwen-7b values shown below.
+# -- Ship an example VllmService alongside the operator. Off by default
+#    since 0.22.0 (ADR-0032): a published chart installs the operator and its
+#    CRDs, no workload. On, it is the GPU-less CI placeholder, so `helm
+#    install` on a kind cluster exercises the full reconcile->status->Ready
+#    loop without a GPU. For a real deployment, override with the qwen-7b
+#    values shown below.
 example:
-  enabled: true
+  enabled: false
   name: ci-placeholder
   spec:
     model: "placeholder/ci-test"

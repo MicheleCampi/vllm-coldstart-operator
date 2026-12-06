@@ -1,0 +1,14 @@
+vllm-coldstart-operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+The operator watches VllmService, FleetService and NodeState objects in all
+namespaces. Check it is running:
+
+  kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ include "vllm-coldstart-operator.name" . }}
+
+Serve a small model on CPU (no GPU needed; vLLM CPU image, x86):
+
+  kubectl apply -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v{{ .Chart.AppVersion }}/deploy/examples/qwen-0-5b-cpu.yaml
+  kubectl wait vllmservice/qwen-0-5b-cpu --for=jsonpath='{.status.phase}'=Ready --timeout=15m
+
+Upgrading: Helm does not update CRDs. Before each `helm upgrade`, apply the
+CRDs of the new release (chart/crds/crd.yaml at its tag); see CHANGELOG.md.

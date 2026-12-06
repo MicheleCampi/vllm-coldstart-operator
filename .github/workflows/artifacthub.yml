@@ -1,0 +1,34 @@
+name: artifacthub metadata
+
+# ADR-0032 D3: push artifacthub-repo.yml to the chart's OCI repository under
+# the tag artifacthub.io (media types from Artifact Hub's documentation for
+# OCI Helm repositories). Run on demand once the repository is registered on
+# artifacthub.io and its repositoryID is committed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  push:
+    name: push artifacthub-repo.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: repositoryID is set
+        run: |
+          id=$(sed -n 's/^repositoryID: "\{0,1\}\([0-9a-f-]*\)"\{0,1\}$/\1/p' artifacthub-repo.yml)
+          [[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "::error::repositoryID in artifacthub-repo.yml is not set (register the repository on artifacthub.io first)"; exit 1; }
+          echo "repositoryID $id"
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      - name: Push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash hack/distribution/push-artifacthub-metadata.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/vllm-coldstart-operator"

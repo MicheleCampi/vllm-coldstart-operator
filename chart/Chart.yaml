@@ -2,5 +2,84 @@ apiVersion: v2
 name: vllm-coldstart-operator
 description: Kubernetes operator that treats LLM cold-start as a first-class lifecycle signal for vLLM inference services.
 type: application
-version: 0.21.0
-appVersion: "0.21.0"
+version: 0.22.0
+appVersion: "0.22.0"
+# The lowest Kubernetes minor the compatibility matrix tests (compat.yml,
+# docs/COMPATIBILITY.md). The -0 admits the pre-release suffixes managed
+# clusters report (v1.34.2-eks-..., v1.34.1-gke...).
+kubeVersion: ">=1.34.0-0"
+home: https://github.com/MicheleCampi/vllm-coldstart-operator
+sources:
+  - https://github.com/MicheleCampi/vllm-coldstart-operator
+keywords:
+  - vllm
+  - llm
+  - inference
+  - operator
+  - cold-start
+  - autoscaling
+maintainers:
+  - name: Michele Campi
+    url: https://github.com/MicheleCampi
+annotations:
+  # Artifact Hub (https://artifacthub.io/docs/topics/annotations/helm/).
+  # The release workflow rewrites artifacthub.io/images with the digest it
+  # built; artifacthub.io/changes is this release's CHANGELOG entry.
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/operator: "true"
+  artifacthub.io/operatorCapabilities: Basic Install
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/links: |
+    - name: Source
+      url: https://github.com/MicheleCampi/vllm-coldstart-operator
+    - name: Quickstart
+      url: https://github.com/MicheleCampi/vllm-coldstart-operator/blob/main/docs/QUICKSTART.md
+    - name: Compatibility
+      url: https://github.com/MicheleCampi/vllm-coldstart-operator/blob/main/docs/COMPATIBILITY.md
+    - name: Changelog
+      url: https://github.com/MicheleCampi/vllm-coldstart-operator/blob/main/CHANGELOG.md
+  artifacthub.io/images: |
+    - name: vllm-coldstart-operator
+      image: ghcr.io/michelecampi/vllm-coldstart-operator:0.22.0
+  artifacthub.io/crds: |
+    - kind: VllmService
+      version: v1alpha1
+      name: vllmservices.inference.michelecampi.dev
+      displayName: vLLM service
+      description: One vLLM model served by a Deployment and a Service, Ready only once warm.
+    - kind: FleetService
+      version: v1alpha1
+      name: fleetservices.inference.michelecampi.dev
+      displayName: Fleet service
+      description: A model placed across nodes by warmth, rescheduled on a spot preemption notice.
+    - kind: NodeState
+      version: v1alpha1
+      name: nodestates.inference.michelecampi.dev
+      displayName: Node state
+      description: Per-node signals (warmth, GPU utilization, preemption notice) written by the reporter.
+  artifacthub.io/crdsExamples: |
+    - apiVersion: inference.michelecampi.dev/v1alpha1
+      kind: VllmService
+      metadata:
+        name: qwen-0-5b-cpu
+      spec:
+        model: Qwen/Qwen2.5-0.5B-Instruct
+        replicas: 1
+        warmupStrategy: Eager
+        image: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
+        gpu: 0
+        cpu: "1"
+        memory: 6Gi
+        healthPath: /health
+        extraArgs: ["--max-model-len", "2048", "--dtype", "bfloat16"]
+        env:
+          - name: VLLM_CPU_KVCACHE_SPACE
+            value: "1"
+  artifacthub.io/changes: |
+    - kind: added
+      description: Chart published to oci://ghcr.io/michelecampi/charts, signed with cosign and attested (SLSA provenance), image pinned by digest
+    - kind: added
+      description: values.schema.json, chart README, Artifact Hub metadata, quickstart tested in CI, compatibility matrix
+    - kind: changed
+      description: example.enabled defaults to false; the chart installs no workload

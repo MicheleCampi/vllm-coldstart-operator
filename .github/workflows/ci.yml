@@ -9,15 +9,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
-  # Helm for the chart checks: the same release and SHA-256 as the
-  # tools.lock of gke-llm-inference-platform.
+  # Helm for the chart checks: v4.3.2, the current release (2026-11-13;
+  # Helm 3 security fixes ended 2026-11-11). compat.yml also tests Helm 3.
   # kind and its node image, pinned (PR #55). The node runs the Kubernetes
   # patch the GKE REGULAR channel, the one capstone-iac sets, defaulted to in
   # us-central1 on 2026-10-25: 1.36.4 (gcloud container get-server-config).
   KIND_VERSION: v0.33.0
   KIND_NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
-  HELM_URL: https://get.helm.sh/helm-v3.21.0-linux-amd64.tar.gz
-  HELM_SHA256: 0093eb572e3d2380f094df162ddb525e219249de88957afe24cfbb19632acd36
+  HELM_URL: https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
+  HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
   # KEDA for the keda job: the chart by version and SHA-256, and its three
   # images by digest (the chart defaults them to a tag), so the release
   # under test cannot move.
@@ -113,7 +113,14 @@ jobs:
           bad=0
           [ "$chart_v" = "$cargo_v" ] || { echo "::error::chart version $chart_v differs from Cargo.toml $cargo_v"; bad=1; }
           [ "$app_v" = "$cargo_v" ] || { echo "::error::chart appVersion $app_v differs from Cargo.toml $cargo_v"; bad=1; }
-          [ "$bad" = 0 ] && echo "release versions agree on $cargo_v"
+          # The quickstart and the Artifact Hub image list name the same
+          # release (ADR-0032).
+          n=$(grep -c -- "--version $cargo_v\b\|charts/vllm-coldstart-operator:$cargo_v\b\|v$cargo_v/\|refs/tags/v$cargo_v\b" docs/QUICKSTART.md)
+          others=$(grep -oE -- '--version [0-9]+\.[0-9]+\.[0-9]+|operator:[0-9]+\.[0-9]+\.[0-9]+|/v[0-9]+\.[0-9]+\.[0-9]+/|tags/v[0-9]+\.[0-9]+\.[0-9]+' docs/QUICKSTART.md | grep -v -- "$cargo_v" || true)
+          [ -z "$others" ] || { echo "::error::docs/QUICKSTART.md names other versions: $others"; bad=1; }
+          [ "$n" -ge 4 ] || { echo "::error::docs/QUICKSTART.md names $cargo_v only $n times"; bad=1; }
+          grep -q "image: ghcr.io/michelecampi/vllm-coldstart-operator:$cargo_v$" chart/Chart.yaml || { echo "::error::artifacthub.io/images does not list the image $cargo_v"; bad=1; }
+          [ "$bad" = 0 ] && echo "release versions agree on $cargo_v (crate, chart, quickstart, Artifact Hub)"
           exit $bad
 
       - name: Chart defaults install the chart's own image
@@ -830,7 +837,9 @@ jobs:
           tar -xzf /tmp/helm.tgz -C /tmp linux-amd64/helm
 
       - name: Install the chart with its defaults
-        run: /tmp/linux-amd64/helm install vcso chart --namespace vllm-system --create-namespace --wait --timeout 5m
+        # The example is off by default since 0.22.0 (ADR-0032); this job
+        # exercises it.
+        run: /tmp/linux-amd64/helm install vcso chart --namespace vllm-system --create-namespace --set example.enabled=true --wait --timeout 5m
 
       - name: Wait for the example VllmService to be Ready
         run: kubectl wait vllmservice/ci-placeholder -n vllm-system --for=jsonpath='{.status.phase}'=Ready --timeout=120s
