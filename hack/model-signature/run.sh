@@ -167,8 +167,10 @@ case_() {
   done
   local pod log
   pod=$(echo "$f" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pod",""))')
-  log=$($k logs "$pod" -c model-verify 2>/dev/null | tail -3 || true)
-  [ -n "$log" ] || log=$($k logs "$pod" -c model-verify --previous 2>/dev/null | tail -3 || true)
+  # The failed attempt's own log: once the kubelet restarts the container
+  # the current log is the retry's (amendment 1).
+  log=$($k logs "$pod" -c model-verify --previous 2>/dev/null | tail -3 || true)
+  [ -n "$log" ] || log=$($k logs "$pod" -c model-verify 2>/dev/null | tail -3 || true)
   echo "--- $name model-verify log (last lines)"; echo "$log"
   python3 -c 'import json,sys; f=json.loads(sys.argv[1]); print(json.dumps({"case":sys.argv[2],"expect":sys.argv[3],"verify_exit":f.get("model-verify",{}).get("exit"),"fetch_exit":f.get("model-fetch",{}).get("exit"),"inference_started":f.get("inference_started"),"log":sys.argv[4][-400:]}))' \
     "$f" "$name" "$expect" "$log" >> "$OUT"

@@ -93,3 +93,12 @@ vLLM starts, and what does the check cost at start?
   (unit test `without_a_signature_the_pod_is_unchanged`), so services that do
   not set it do not roll on upgrade (the `compatibility` workflow's upgrade
   check from 0.22.0 runs on the release).
+
+## Amendments
+
+1. 2026-12-06, after run 47666247305 (all hypotheses held). In case N2 the
+   recorded log lines were those of the kubelet's retry of `model-verify`,
+   still running, not of the attempt that exited 1: the verdict reads the
+   exit code, which was right, but the error line was missing.
+   `run.sh` now reads the previous attempt's log first. Logging only: no
+   setup, case or rule changes.

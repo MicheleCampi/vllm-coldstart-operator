@@ -1,8 +1,11 @@
 # ADR-0033: Model weights run only if their signature verifies, on the bytes vLLM loads
 
-Status: Proposed; unit-tested; CRD rule checked by the API server in CI
-(e2e job); protocol written before the first run
-(`hack/model-signature/README.md`), evidence pending
+Status: Accepted; unit-tested; CRD rule checked by the API server in CI
+(e2e job); measured on kind against a protocol written before the first run
+(`hack/model-signature/README.md`): H1-H6 hold
+(`docs/evidence/model-signature-2026-12-06.md`: 7 of 7 tampered, unsigned,
+wrong-signer and offline cases refused before vLLM started; signed model
+served 3 of 3; check 2 s, time to Ready unchanged within noise)
 Date: 2026-12-06
 
 ## Context
