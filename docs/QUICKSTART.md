@@ -13,8 +13,8 @@ later (tested: 3.22 and 4.3). Versions tested together are in
 ```bash
 kind create cluster --name vcso-quickstart
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.22.0 --namespace vllm-system --create-namespace --wait
-kubectl apply -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v0.22.0/deploy/examples/qwen-0-5b-cpu.yaml
+  --version 0.23.0 --namespace vllm-system --create-namespace --wait
+kubectl apply -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v0.23.0/deploy/examples/qwen-0-5b-cpu.yaml
 kubectl wait vllmservice/qwen-0-5b-cpu --for=jsonpath='{.status.phase}'=Ready --timeout=15m
 kubectl port-forward svc/qwen-0-5b-cpu 8000:8000 > /dev/null &
 until curl -sf localhost:8000/health > /dev/null; do sleep 1; done
@@ -54,12 +54,12 @@ the [GitHub CLI](https://cli.github.com/):
 
 <!-- verify:begin -->
 ```bash
-cosign verify ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.22.0 \
-  --certificate-identity https://github.com/MicheleCampi/vllm-coldstart-operator/.github/workflows/release-image.yml@refs/tags/v0.22.0 \
+cosign verify ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.23.0 \
+  --certificate-identity https://github.com/MicheleCampi/vllm-coldstart-operator/.github/workflows/release-image.yml@refs/tags/v0.23.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null && echo "chart signature OK"
-gh attestation verify oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.22.0 \
+gh attestation verify oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.23.0 \
   --repo MicheleCampi/vllm-coldstart-operator
-gh attestation verify oci://ghcr.io/michelecampi/vllm-coldstart-operator:0.22.0 \
+gh attestation verify oci://ghcr.io/michelecampi/vllm-coldstart-operator:0.23.0 \
   --repo MicheleCampi/vllm-coldstart-operator
 ```
 <!-- verify:end -->
@@ -68,7 +68,7 @@ The chart pins the operator image by digest, so the image the chart
 installs is the one verified above:
 
 ```bash
-helm show values oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator --version 0.22.0 | grep 'digest:'
+helm show values oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator --version 0.23.0 | grep 'digest:'
 ```
 
 ## Clean up

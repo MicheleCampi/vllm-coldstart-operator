@@ -37,8 +37,8 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    metrics::Metrics, phase_for, CpuPolicy, VllmService, VllmServiceSpec, VllmServiceStatus,
-    WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
+    metrics::Metrics, phase_for, CpuPolicy, ModelSignature, VllmService, VllmServiceSpec,
+    VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -177,6 +177,98 @@ fn warmup_command(requests: &[WarmupRequest]) -> Vec<String> {
     cmd
 }
 
+/// ADR-0033: where a signed model's verified copy lives in the pod. The
+/// fetch container writes it, the verify container and vLLM read it.
+const MODEL_DIR: &str = "/model";
+/// ADR-0033: the OMS signature inside the model location, the name
+/// `model_signing sign` writes by default.
+const MODEL_SIGNATURE_FILE: &str = "model.sig";
+/// ADR-0033: copies an s3:// location into the pod (AWS CLI v2, which takes
+/// EKS Pod Identity and IRSA credentials). Pinned by tag and digest (the
+/// multi-architecture index); a release moves it on purpose.
+const MODEL_FETCH_IMAGE: &str = "docker.io/amazon/aws-cli:2.43.3@sha256:60216609894490414bd7b7e59738bd5fccbc885d131dd2d862c704766307c25d";
+/// ADR-0033: the OpenSSF Model Signing CLI, Sigstore's own image (minimal
+/// variant), built and attested by sigstore/model-transparency's release
+/// workflow. Pinned by tag and digest.
+const MODEL_VERIFY_IMAGE: &str = "ghcr.io/sigstore/model-transparency-cli:v1.1.1-minimal@sha256:edeb1f13e622daceddae2e4e3d54d74284455191efb213f741532aa3cffe37c0";
+
+/// ADR-0033: the init containers of a signed model. `model-fetch` copies
+/// the s3:// location (weights and `model.sig`) into the pod's model volume;
+/// `model-verify` checks every file of the copy against the signature and
+/// the expected signer, and fails on a missing signature, another signer,
+/// or a file changed, added or removed. Init containers run in order and
+/// each must succeed, so vLLM never starts on weights that failed. The
+/// verifier mounts the copy read only. Both take the server's CPU and
+/// memory (an init container does not add to the pod's request) and its
+/// security context; the fetch gets the spec's plain env (region, endpoint),
+/// never the API key.
+fn model_init_containers(
+    svc: &VllmService,
+    sig: &ModelSignature,
+    resources: &ResourceRequirements,
+    security_context: &SecurityContext,
+) -> Vec<Container> {
+    let source = format!("{}/", svc.spec.model.trim_end_matches('/'));
+    let env: Vec<EnvVar> = svc
+        .spec
+        .env
+        .iter()
+        .filter(|v| !RESERVED_ENV.contains(&v.name.as_str()))
+        .map(|v| EnvVar {
+            name: v.name.clone(),
+            value: Some(v.value.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let mount = |read_only: bool| {
+        Some(vec![VolumeMount {
+            name: "model".to_string(),
+            mount_path: MODEL_DIR.to_string(),
+            read_only: read_only.then_some(true),
+            ..Default::default()
+        }])
+    };
+    let fetch = Container {
+        name: "model-fetch".to_string(),
+        image: Some(MODEL_FETCH_IMAGE.to_string()),
+        command: Some(vec!["aws".to_string()]),
+        args: Some(vec![
+            "s3".to_string(),
+            "cp".to_string(),
+            "--recursive".to_string(),
+            "--only-show-errors".to_string(),
+            source,
+            format!("{MODEL_DIR}/"),
+        ]),
+        env: (!env.is_empty()).then_some(env),
+        resources: Some(resources.clone()),
+        volume_mounts: mount(false),
+        security_context: Some(security_context.clone()),
+        ..Default::default()
+    };
+    let verify = Container {
+        name: "model-verify".to_string(),
+        image: Some(MODEL_VERIFY_IMAGE.to_string()),
+        command: Some(vec!["model_signing".to_string()]),
+        args: Some(vec![
+            "verify".to_string(),
+            "sigstore".to_string(),
+            "--signature".to_string(),
+            format!("{MODEL_DIR}/{MODEL_SIGNATURE_FILE}"),
+            "--identity".to_string(),
+            sig.identity.clone(),
+            "--identity_provider".to_string(),
+            sig.issuer.clone(),
+            MODEL_DIR.to_string(),
+        ]),
+        resources: Some(resources.clone()),
+        volume_mounts: mount(true),
+        security_context: Some(security_context.clone()),
+        ..Default::default()
+    };
+    vec![fetch, verify]
+}
+
 fn is_serving(spec: &VllmServiceSpec) -> bool {
     spec.gpu > 0 || (spec.cpu.is_some() && spec.memory.is_some())
 }
@@ -211,6 +303,8 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
     // limit and the GPU driver path.
     let gpu = svc.spec.gpu > 0;
     let serving = is_serving(&svc.spec);
+    // ADR-0033: only a serving pod loads weights, so only it verifies them.
+    let signature = svc.spec.model_signature.as_ref().filter(|_| serving);
 
     // GPU resource limit, only when requested. With gpu=0 (CI / CPU-only)
     // the container requests no GPU and schedules on any node.
@@ -260,13 +354,23 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
     // carries per-deployment engine tuning (e.g. --max-model-len,
     // --gpu-memory-utilization). The placeholder keeps the pause entrypoint.
     let (command, args) = if serving {
+        // ADR-0033: a signed model is served from its verified copy, under
+        // its own name (before extraArgs, which may still rename it).
         let mut a = vec![
-            svc.spec.model.clone(),
+            if signature.is_some() {
+                MODEL_DIR.to_string()
+            } else {
+                svc.spec.model.clone()
+            },
             "--host".to_string(),
             "0.0.0.0".to_string(),
             "--port".to_string(),
             "8000".to_string(),
         ];
+        if signature.is_some() {
+            a.push("--served-model-name".to_string());
+            a.push(svc.spec.model.clone());
+        }
         if enforce_eager {
             a.push("--enforce-eager".to_string());
         }
@@ -315,6 +419,24 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
             mounts.push(VolumeMount {
                 name: "model-cache".to_string(),
                 mount_path: "/root/.cache/huggingface".to_string(),
+                ..Default::default()
+            });
+        }
+        // ADR-0033: the verified copy of a signed model, on the node's
+        // disk, read only for vLLM.
+        if let Some(sig) = signature {
+            vols.push(Volume {
+                name: "model".to_string(),
+                empty_dir: Some(EmptyDirVolumeSource {
+                    size_limit: sig.size_limit.clone().map(Quantity),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            mounts.push(VolumeMount {
+                name: "model".to_string(),
+                mount_path: MODEL_DIR.to_string(),
+                read_only: Some(true),
                 ..Default::default()
             });
         }
@@ -420,6 +542,32 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
     } else {
         None
     };
+    // T5 (threat model): no privilege escalation, no Linux capabilities,
+    // runtime-default seccomp. runAsNonRoot is NOT set: the image is
+    // user-supplied and vllm/vllm-openai runs as root.
+    let security_context = SecurityContext {
+        allow_privilege_escalation: Some(false),
+        capabilities: Some(Capabilities {
+            drop: Some(vec!["ALL".to_string()]),
+            ..Default::default()
+        }),
+        seccomp_profile: Some(SeccompProfile {
+            type_: "RuntimeDefault".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // ADR-0033: the server's CPU and memory, without its GPU.
+    let init_containers = signature.map(|sig| {
+        let mut r = resources.clone().unwrap_or_default();
+        if let Some(l) = r.limits.as_mut() {
+            l.remove("nvidia.com/gpu");
+        }
+        if r.limits.as_ref().is_some_and(|l| l.is_empty()) {
+            r.limits = None;
+        }
+        model_init_containers(svc, sig, &r, &security_context)
+    });
     let container = Container {
         name: "inference".to_string(),
         image: Some(svc.spec.image.clone()),
@@ -435,21 +583,7 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         readiness_probe,
         startup_probe,
         volume_mounts,
-        // T5 (threat model): no privilege escalation, no Linux capabilities,
-        // runtime-default seccomp. runAsNonRoot is NOT set: the image is
-        // user-supplied and vllm/vllm-openai runs as root.
-        security_context: Some(SecurityContext {
-            allow_privilege_escalation: Some(false),
-            capabilities: Some(Capabilities {
-                drop: Some(vec!["ALL".to_string()]),
-                ..Default::default()
-            }),
-            seccomp_profile: Some(SeccompProfile {
-                type_: "RuntimeDefault".to_string(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
+        security_context: Some(security_context),
         lifecycle: Some(Lifecycle {
             pre_stop: Some(LifecycleHandler {
                 sleep: Some(SleepAction {
@@ -506,6 +640,7 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         }),
         spec: Some(PodSpec {
             containers: vec![container],
+            init_containers,
             runtime_class_name: svc.spec.runtime_class_name.clone(),
             // ADR-0030: None keeps the namespace's default account.
             service_account_name: svc.spec.service_account_name.clone(),
@@ -1675,5 +1810,181 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
             .expect("volumes");
         assert!(volumes.iter().all(|v| v.name != "model-cache"));
         assert!(volumes.iter().any(|v| v.name == "dshm"));
+    }
+
+    const STAGE_ID: &str = "https://github.com/MicheleCampi/eks-llm-inference-platform/.github/workflows/models-stage.yml@refs/heads/main";
+
+    fn signed_svc(extra: serde_json::Value) -> VllmService {
+        let mut spec = json!({
+            "model": "s3://bucket/qwen/7ae5576", "gpu": 0, "cpu": "1", "memory": "6Gi",
+            "modelSignature": {"identity": STAGE_ID, "sizeLimit": "2Gi"},
+            "env": [{"name": "AWS_REGION", "value": "eu-west-1"}],
+            "apiKeySecretRef": {"name": "k", "key": "key"},
+            "extraArgs": ["--served-model-name", "Qwen/Qwen2.5-0.5B-Instruct"]
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            spec[k] = v.clone();
+        }
+        svc_with(spec)
+    }
+
+    fn pod_of(svc: &VllmService) -> PodSpec {
+        build_deployment(svc)
+            .unwrap()
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap()
+    }
+
+    #[test]
+    fn a_signed_model_is_fetched_then_verified_before_vllm() {
+        // ADR-0033: two init containers, in this order, on the model volume.
+        let pod = pod_of(&signed_svc(json!({})));
+        let init = pod.init_containers.expect("init containers");
+        assert_eq!(
+            init.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["model-fetch", "model-verify"]
+        );
+        let (fetch, verify) = (&init[0], &init[1]);
+        // Images pinned by tag and digest (Kyverno disallow-latest-tag and
+        // any digest policy admit them as they are).
+        for c in &init {
+            assert!(
+                c.image.as_ref().unwrap().contains("@sha256:"),
+                "{:?}",
+                c.image
+            );
+        }
+        // The fetch copies the location (one trailing slash: a prefix, not
+        // a key) into the volume, writable.
+        assert_eq!(fetch.command, Some(vec!["aws".to_string()]));
+        let a = fetch.args.clone().unwrap();
+        assert_eq!(&a[a.len() - 2..], ["s3://bucket/qwen/7ae5576/", "/model/"]);
+        let m = &fetch.volume_mounts.as_ref().unwrap()[0];
+        assert_eq!(
+            (m.name.as_str(), m.mount_path.as_str(), m.read_only),
+            ("model", "/model", None)
+        );
+        // The verify checks the copy, read only, against the expected signer.
+        assert_eq!(verify.command, Some(vec!["model_signing".to_string()]));
+        assert_eq!(
+            verify.args.clone().unwrap(),
+            [
+                "verify",
+                "sigstore",
+                "--signature",
+                "/model/model.sig",
+                "--identity",
+                STAGE_ID,
+                "--identity_provider",
+                "https://token.actions.githubusercontent.com",
+                "/model"
+            ]
+            .map(String::from)
+        );
+        assert_eq!(
+            verify.volume_mounts.as_ref().unwrap()[0].read_only,
+            Some(true)
+        );
+        // The volume is on the node's disk, bounded by sizeLimit.
+        let vol = pod
+            .volumes
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "model")
+            .expect("model volume");
+        let ed = vol.empty_dir.expect("emptyDir");
+        assert_eq!(ed.medium, None);
+        assert_eq!(ed.size_limit, Some(Quantity("2Gi".to_string())));
+    }
+
+    #[test]
+    fn vllm_serves_the_verified_copy_under_the_models_name() {
+        let c = pod_of(&signed_svc(json!({}))).containers.remove(0);
+        let args = c.args.unwrap();
+        assert_eq!(args[0], "/model");
+        // Served name = the location, as without a signature; extraArgs still win (last).
+        let i = args
+            .iter()
+            .position(|a| a == "--served-model-name")
+            .unwrap();
+        assert_eq!(args[i + 1], "s3://bucket/qwen/7ae5576");
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--served-model-name", "Qwen/Qwen2.5-0.5B-Instruct"]
+        );
+        let m = c
+            .volume_mounts
+            .unwrap()
+            .into_iter()
+            .find(|m| m.name == "model")
+            .unwrap();
+        assert_eq!((m.mount_path.as_str(), m.read_only), ("/model", Some(true)));
+    }
+
+    #[test]
+    fn the_init_containers_get_the_servers_sizing_and_plain_env_only() {
+        let pod = pod_of(&signed_svc(json!({"gpu": 1, "cpu": "4", "memory": "24Gi"})));
+        let main = &pod.containers[0];
+        for c in pod.init_containers.as_ref().unwrap() {
+            let r = c.resources.as_ref().unwrap();
+            assert_eq!(qty(&r.requests, "cpu").as_deref(), Some("4"));
+            assert_eq!(qty(&r.limits, "memory").as_deref(), Some("24Gi"));
+            // An init container holding a GPU would hold it for nothing.
+            assert_eq!(qty(&r.limits, "nvidia.com/gpu"), None);
+            assert_eq!(c.security_context, main.security_context);
+        }
+        let fetch = &pod.init_containers.as_ref().unwrap()[0];
+        let names: Vec<_> = fetch
+            .env
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["AWS_REGION"]);
+        // The verifier needs no credentials at all.
+        assert!(pod.init_containers.as_ref().unwrap()[1].env.is_none());
+    }
+
+    #[test]
+    fn without_a_signature_the_pod_is_unchanged() {
+        // ADR-0033: no init container, no model volume, the model as given;
+        // an upgrade rolls no pod of an unsigned service.
+        let mut spec = signed_svc(json!({}));
+        spec.spec.model_signature = None;
+        let pod = pod_of(&spec);
+        assert!(pod.init_containers.is_none());
+        assert!(pod.volumes.unwrap().iter().all(|v| v.name != "model"));
+        let args = pod.containers[0].args.clone().unwrap();
+        assert_eq!(args[0], "s3://bucket/qwen/7ae5576");
+        assert_eq!(
+            args.iter().filter(|a| *a == "--served-model-name").count(),
+            1
+        );
+        // A placeholder loads no weights, so it verifies none.
+        let p = pod_of(&svc_with(json!({"model": "s3://b/m", "gpu": 0,
+            "modelSignature": {"identity": STAGE_ID}})));
+        assert!(p.init_containers.is_none());
+    }
+
+    #[test]
+    fn the_crd_takes_a_signature_only_for_an_s3_model() {
+        let crd = serde_json::to_value(VllmService::crd()).unwrap();
+        let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"];
+        let rules = spec["x-kubernetes-validations"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["rule"]
+            .as_str()
+            .unwrap()
+            .contains("self.model.startsWith('s3://')")));
+        let ms = &spec["properties"]["modelSignature"];
+        assert_eq!(ms["required"], json!(["identity"]));
+        assert_eq!(
+            ms["properties"]["issuer"]["default"],
+            json!("https://token.actions.githubusercontent.com")
+        );
+        assert_eq!(ms["properties"]["issuer"]["pattern"], json!("^https://"));
     }
 }

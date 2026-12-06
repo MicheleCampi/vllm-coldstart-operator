@@ -122,6 +122,10 @@ jobs:
             [ "$n" -ge 3 ] || { echo "::error::$f names $cargo_v only $n times"; bad=1; }
           done
           grep -q "image: ghcr.io/michelecampi/vllm-coldstart-operator:$cargo_v$" chart/Chart.yaml || { echo "::error::artifacthub.io/images does not list the image $cargo_v"; bad=1; }
+          # ADR-0033: the images the operator puts in pods are listed too, as pinned.
+          for img in $(sed -n 's/^const MODEL_[A-Z]*_IMAGE: &str = "\(.*\)";$/\1/p' src/main.rs); do
+            grep -q "image: $img$" chart/Chart.yaml || { echo "::error::artifacthub.io/images does not list $img (src/main.rs)"; bad=1; }
+          done
           [ "$bad" = 0 ] && echo "release versions agree on $cargo_v (crate, chart, quickstart, Artifact Hub)"
           exit $bad
 
@@ -311,6 +315,34 @@ jobs:
             fi
           done
           [ "$bad" = 0 ] && echo "bounded warmup requests admitted, the rest rejected by the CRD"
+          exit $bad
+
+      - name: The API server takes a model signature only for an s3:// model (ADR-0033)
+        # spec.modelSignature: the operator copies the weights from S3 and
+        # verifies the copy, so the model must be an s3:// location; the
+        # identity is required, the issuer an https URL. Server-side dry run.
+        run: |
+          try() {
+            printf '%s\n' "apiVersion: inference.michelecampi.dev/v1alpha1" "kind: VllmService" \
+              "metadata: {name: sig-check, namespace: default}" \
+              "spec: {model: \"$1\", gpu: 0, modelSignature: $2}" \
+              | kubectl apply --dry-run=server -f - 2>&1
+          }
+          id='{identity: "https://github.com/o/r/.github/workflows/s.yml@refs/heads/main"}'
+          bad=0
+          for ok in "s3://b/m|$id" "s3://b/m/r|{identity: x, issuer: \"https://accounts.google.com\", sizeLimit: 2Gi}"; do
+            out=$(try "${ok%%|*}" "${ok#*|}") || { echo "::error::rejected $ok: $out"; bad=1; }
+          done
+          for no in "Qwen/Qwen2.5-0.5B-Instruct|$id" "s3://|$id" "s3://b/m|{issuer: \"https://x\"}" \
+                    "s3://b/m|{identity: x, issuer: \"http://x\"}" "s3://b/m|{identity: \"\"}"; do
+            if out=$(try "${no%%|*}" "${no#*|}"); then
+              echo "::error::accepted $no"; bad=1
+            else
+              echo "$out" | grep -qi "modelSignature" \
+                || { echo "::error::$no rejected for another reason: $out"; bad=1; }
+            fi
+          done
+          [ "$bad" = 0 ] && echo "signatures on s3:// models admitted, the rest rejected by the CRD"
           exit $bad
 
       - name: Start operator in background

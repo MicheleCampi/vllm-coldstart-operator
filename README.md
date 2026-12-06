@@ -135,6 +135,17 @@ spec:
       stream: true
 ```
 
+Weights can be required to carry a signature (ADR-0033). With `modelSignature`, the pod copies the `s3://` location, checks the copy with [OpenSSF Model Signing](https://github.com/sigstore/model-transparency) against the expected signer (Sigstore keyless), and vLLM serves the verified copy, read only; a missing signature, another signer or any changed, added or removed file stops the pod before vLLM starts:
+
+```yaml
+spec:
+  model: s3://models/qwen--qwen2.5-0.5b-instruct/7ae557604adf67be50417f59c2c2f167def9a775
+  modelSignature:
+    # the workflow that staged and signed the weights
+    identity: https://github.com/MicheleCampi/eks-llm-inference-platform/.github/workflows/models-stage.yml@refs/heads/main
+    sizeLimit: 3Gi
+```
+
 ### `FleetService` — multi-node orchestration under preemption
 
 ```yaml
@@ -184,7 +195,7 @@ attested by the release workflow that builds the image it pins by digest
 
 ```bash
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.22.0 --namespace vllm-system --create-namespace --wait
+  --version 0.23.0 --namespace vllm-system --create-namespace --wait
 ```
 
 It installs the operator and its three CRDs, and no workload. The
