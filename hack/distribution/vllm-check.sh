@@ -31,8 +31,12 @@ spec:
       value: "1"
     - name: HF_HUB_OFFLINE
       value: "1"
+  # warmupRequests replaces the default probe request (ADR-0031), so the
+  # short shape of the request measured below is listed too (amendment 2).
   warmupRequests:
     - promptTokens: 256
+      maxTokens: 32
+    - promptTokens: 2
       maxTokens: 32
 YAML
 t0=$SECONDS phase=""
@@ -61,8 +65,9 @@ import json, sys
 v, phase, ready_s, first, again, cpu, isa, restarts = sys.argv[1:]
 f, a = json.loads(first), json.loads(again)
 ok = phase == "Ready" and f.get("code") == 200 and f.get("s") is not None and f["s"] < 8
+ratio = round(f["s"] / a["s"], 2) if f.get("s") and a.get("s") else None
 r = {"vllm": v, "ok": ok, "phase": phase, "ready_s": int(ready_s), "first_code": f.get("code"), "first_s": f.get("s"),
-     "second_s": a.get("s"), "restarts": restarts, "cpu": cpu, "isa": isa}
+     "second_s": a.get("s"), "first_over_second": ratio, "restarts": restarts, "cpu": cpu, "isa": isa}
 print(json.dumps(r))
 open("vllm-result.json", "w").write(json.dumps(r) + "\n")
 sys.exit(0 if ok else 1)

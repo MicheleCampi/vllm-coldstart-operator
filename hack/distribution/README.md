@@ -124,3 +124,25 @@ run for H1 and H2 is the pull request run of the commit that is merged. The
 Xeon 6975P-C) is published as measured. Helm 3: 3.22.2, announced for
 2026-11-11, is not on get.helm.sh, so the Helm 3 column is 3.22.1, pinned
 from get.helm.sh's own checksum. Hypotheses and thresholds are unchanged.
+
+## Amendment 2 (2026-12-06 10:30 UTC, after the protocol run, before run 2 of the vLLM row)
+
+Protocol run d7f2491 (published as measured in
+`docs/evidence/distribution-2026-12-06.md`): H1, H2 and H3 hold. H4 is
+refuted as written: all three versions are Ready with 0 restarts and answer
+200, but v0.33.0 and v0.34.0 ran on AMD EPYC 7763 (AVX2 only) and their
+first request after Ready took 12.8 and 13.0 s against 8 s. The version is
+not the cause: v0.34.0 took 7.2 s on an Intel runner in the first CI run
+(44b1a59). A cause found in the data, not pre-registered: the row set
+`warmupRequests` to one long shape (256 words, 32 tokens), and
+`warmupRequests` replaces the default probe request (ADR-0031), so the
+short request measured ("Kubernetes is", 32 tokens) was not warmed; its
+first run took 2.1x (Intel) to 3.1x (AMD) the second. The CI job `first
+request after Ready on vLLM CPU`, default probe, same AMD CPU, same run:
+3.99 s.
+
+Change for run 2 of the vLLM row only: `warmupRequests` lists the short
+shape too (`promptTokens: 2, maxTokens: 32`). H4 unchanged. New, fixed
+before run 2: **H4b** the first request after Ready takes at most 1.5x the
+second, on each of the three versions. The verdict of the protocol run
+stands; run 2 is reported next to it, never in its place.
