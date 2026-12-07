@@ -13,7 +13,7 @@ Source, design decisions (ADRs) and measured results:
 
 ```bash
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.23.0 --namespace vllm-system --create-namespace
+  --version 0.24.0 --namespace vllm-system --create-namespace
 ```
 
 The chart installs the operator (one pod, cluster-wide RBAC) and three CRDs:
@@ -30,10 +30,10 @@ workflow (cosign keyless) and carry SLSA build provenance. The chart pins
 the image by digest.
 
 ```bash
-cosign verify ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.23.0 \
-  --certificate-identity https://github.com/MicheleCampi/vllm-coldstart-operator/.github/workflows/release-image.yml@refs/tags/v0.23.0 \
+cosign verify ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.24.0 \
+  --certificate-identity https://github.com/MicheleCampi/vllm-coldstart-operator/.github/workflows/release-image.yml@refs/tags/v0.24.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.23.0 \
+gh attestation verify oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator:0.24.0 \
   --repo MicheleCampi/vllm-coldstart-operator
 ```
 
@@ -50,7 +50,7 @@ release:
 
 ```bash
 kubectl apply --server-side --force-conflicts \
-  -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v0.23.0/chart/crds/crd.yaml
+  -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v0.24.0/chart/crds/crd.yaml
 ```
 
 Each release's steps are under "Upgrading" in the

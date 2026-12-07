@@ -535,7 +535,11 @@ async fn reconcile_inner(
         let ready = child
             .status
             .as_ref()
-            .map(|s| s.phase == "Ready")
+            // Updating (ADR-0034) is what 0.23.0 reported as Ready: the
+            // child serves on its previous spec while a new one rolls out.
+            // The fleet counts serving capacity, so it keeps reading it as
+            // ready; only a VllmService's own phase got stricter.
+            .map(|s| s.phase == "Ready" || s.phase == "Updating")
             .unwrap_or(false);
         child_ready.insert(child_name.clone(), ready);
         if let Some(idx) = child_name

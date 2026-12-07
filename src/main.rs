@@ -37,7 +37,7 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    metrics::Metrics, phase_for, CpuPolicy, ModelSignature, VllmService, VllmServiceSpec,
+    metrics::Metrics, status_for, CpuPolicy, ModelSignature, Rollout, VllmService, VllmServiceSpec,
     VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
 };
 
@@ -876,14 +876,25 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
             .await?;
     }
 
-    // 2. Derive the lifecycle phase from the Deployment's ready replicas.
+    // 2. Derive the lifecycle phase from the Deployment's rollout: ready
+    //    replicas, and whether they run the current spec (ADR-0034).
     let desired_replicas = svc.spec.replicas;
-    let ready_replicas = applied
-        .status
-        .as_ref()
-        .and_then(|s| s.ready_replicas)
-        .unwrap_or(0);
-    let (phase, message) = phase_for(desired_replicas, ready_replicas);
+    let st = applied.status.clone().unwrap_or_default();
+    let rollout = Rollout {
+        generation: applied.metadata.generation.unwrap_or(0),
+        observed_generation: st.observed_generation.unwrap_or(0),
+        replicas: st.replicas.unwrap_or(0),
+        updated: st.updated_replicas.unwrap_or(0),
+        available: st.available_replicas.unwrap_or(0),
+        ready: st.ready_replicas.unwrap_or(0),
+        deadline_exceeded: st.conditions.unwrap_or_default().iter().any(|c| {
+            c.type_ == "Progressing"
+                && c.status == "False"
+                && c.reason.as_deref() == Some("ProgressDeadlineExceeded")
+        }),
+    };
+    let ready_replicas = rollout.ready;
+    let (phase, message) = status_for(desired_replicas, &rollout);
 
     // 3. Write status on the /status subresource (does not retrigger the
     //    spec watcher, so no reconcile loop).
@@ -892,6 +903,9 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
         "status": VllmServiceStatus {
             phase: phase.to_string(),
             message,
+            observed_generation: svc.metadata.generation,
+            ready_replicas: Some(rollout.ready),
+            updated_replicas: Some(rollout.updated),
         }
     });
     services

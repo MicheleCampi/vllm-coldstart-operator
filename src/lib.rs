@@ -368,10 +368,78 @@ fn default_health_path() -> String {
 /// Observed state, written back by the operator.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, Default)]
 pub struct VllmServiceStatus {
-    /// Lifecycle phase: Pending -> Warming -> Ready.
+    /// Lifecycle phase: Pending -> Warming -> Ready; Updating while a new
+    /// spec rolls out and replicas of the previous one still serve
+    /// (ADR-0034).
     pub phase: String,
     /// Human-readable detail about the current phase.
     pub message: String,
+    /// The `metadata.generation` of this VllmService the status describes
+    /// (ADR-0034): a client that changed the spec reads Ready as "my spec
+    /// serves" only once this reaches its generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+    /// Replicas ready, whatever spec they run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_replicas: Option<i32>,
+    /// Replicas on the current spec, ready or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_replicas: Option<i32>,
+}
+
+/// What the owned Deployment reports about its rollout (ADR-0034).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rollout {
+    /// Deployment `metadata.generation`.
+    pub generation: i64,
+    /// Deployment `status.observedGeneration`.
+    pub observed_generation: i64,
+    /// Deployment `status.replicas`: pods of every template.
+    pub replicas: i32,
+    /// `status.updatedReplicas`: pods of the current template.
+    pub updated: i32,
+    /// `status.availableReplicas`.
+    pub available: i32,
+    /// `status.readyReplicas`.
+    pub ready: i32,
+    /// Condition Progressing=False, reason ProgressDeadlineExceeded.
+    pub deadline_exceeded: bool,
+}
+
+impl Rollout {
+    /// The rollout of the current template is over, as `kubectl rollout
+    /// status` decides it: the controller saw the template, every desired
+    /// replica runs it and is available, and no pod of an older one is left.
+    pub fn complete(&self, desired: i32) -> bool {
+        self.observed_generation >= self.generation
+            && self.updated >= desired
+            && self.replicas <= self.updated
+            && self.available >= self.updated
+    }
+}
+
+/// Phase from the rollout (ADR-0034). Until 0.23.0 the phase read ready
+/// replicas only, so a new spec whose pods could not start (weights whose
+/// signature fails, a bad image) still read Ready while the previous spec's
+/// replica served: true of the pod, false of the spec. Ready now also means
+/// the rollout of the current spec is complete; while replicas of the
+/// previous spec still serve it is Updating.
+pub fn status_for(desired: i32, r: &Rollout) -> (&'static str, String) {
+    if r.complete(desired) || r.ready == 0 {
+        return phase_for(desired, r.ready);
+    }
+    let stuck = if r.deadline_exceeded {
+        "; rollout stuck (ProgressDeadlineExceeded)"
+    } else {
+        ""
+    };
+    (
+        "Updating",
+        format!(
+            "{}/{desired} replicas ready; {}/{desired} on the current spec, rolling out{stuck}",
+            r.ready, r.updated
+        ),
+    )
 }
 
 /// Lifecycle phase derived from the owned Deployment's ready replicas.
@@ -414,6 +482,49 @@ mod tests {
     }
 
     use super::*;
+
+    fn rollout(updated: i32, replicas: i32, available: i32, ready: i32) -> Rollout {
+        Rollout {
+            generation: 2,
+            observed_generation: 2,
+            replicas,
+            updated,
+            available,
+            ready,
+            deadline_exceeded: false,
+        }
+    }
+
+    #[test]
+    fn a_new_spec_that_cannot_start_is_updating_not_ready() {
+        // F1 of model-promotion-bridge's e2e: one replica of the previous
+        // spec serves, the one of the new spec stays in Init:Error.
+        let (phase, msg) = status_for(1, &rollout(1, 2, 1, 1));
+        assert_eq!(phase, "Updating");
+        assert!(
+            msg.contains("1/1 replicas ready") && msg.contains("1/1 on the current spec"),
+            "{msg}"
+        );
+        let mut r = rollout(1, 2, 1, 1);
+        r.deadline_exceeded = true;
+        assert!(status_for(1, &r).1.contains("ProgressDeadlineExceeded"));
+    }
+
+    #[test]
+    fn a_template_not_yet_observed_is_updating() {
+        let mut r = rollout(1, 1, 1, 1);
+        r.generation = 3;
+        assert_eq!(status_for(1, &r).0, "Updating");
+    }
+
+    #[test]
+    fn a_complete_rollout_reads_as_before() {
+        assert_eq!(status_for(1, &rollout(1, 1, 1, 1)).0, "Ready");
+        assert_eq!(status_for(3, &rollout(3, 3, 3, 1)).0, "Warming");
+        assert_eq!(status_for(1, &rollout(1, 2, 0, 0)).0, "Pending");
+        // Old pod still terminating after the new one is available.
+        assert_eq!(status_for(1, &rollout(1, 2, 1, 1)).0, "Updating");
+    }
 
     #[test]
     fn zero_ready_is_pending() {

@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-07
+### Changed
+- **A VllmService reads Ready only once its current spec serves** (ADR-0034). Until 0.23.0 the phase came from ready replicas only, so a new spec whose pod could not start (model-promotion-bridge's e2e: weights changed after signing, the pod in `Init:Error`) read Ready while the previous spec's replica served. Ready now also needs the rollout to be complete, as `kubectl rollout status` decides it; while the previous spec serves the phase is the new `Updating`, with "rollout stuck (ProgressDeadlineExceeded)" in the message when the Deployment says so. FleetService and warmth read an Updating child as serving, as before.
+### Added
+- VllmService status: `observedGeneration` (the generation the status describes), `readyReplicas`, `updatedReplicas`.
+### Upgrading
+- New optional status fields: apply the new CRDs. Services do not roll.
+
 ## [0.23.0] — 2026-12-06
 ### Added
 - **`spec.modelSignature`: weights run only if their signature verifies** (ADR-0033). For an `s3://` model, two init containers run before vLLM: `model-fetch` (AWS CLI 2.43.3) copies the location into an `emptyDir` (`sizeLimit`), `model-verify` (OpenSSF Model Signing CLI 1.1.1, Sigstore's image) checks the copy against `model.sig` and the expected signer (`identity`, `issuer`, Sigstore keyless). A missing signature, another signer, a changed, added or removed file, or an unreachable Sigstore stops the pod before vLLM starts. vLLM serves the verified copy read only, under the model's name, so the bytes it loads are the bytes checked. The CRD accepts the field only with an `s3://` model (new CI step). Experiment and gate: workflow `model signature`, `hack/model-signature/` (protocol written before the first run). Measured on kind (`docs/evidence/model-signature-2026-12-06.md`, Qwen2.5-0.5B, 0.99 GB, keyless signature by the job): unsigned, one flipped bit in the weights, a changed chat template, an added file, a removed file, another signer and an unreachable Sigstore refused before vLLM started, 7 of 7; signed model served 3 of 3; copy 2-4 s, check 2 s, time to Ready unchanged (-2 s median against the unsigned stream). Known limit, confirmed: a validly signed set copied under another location verifies.
