@@ -2,8 +2,8 @@ apiVersion: v2
 name: vllm-coldstart-operator
 description: Kubernetes operator that treats LLM cold-start as a first-class lifecycle signal for vLLM inference services.
 type: application
-version: 0.23.0
-appVersion: "0.23.0"
+version: 0.24.0
+appVersion: "0.24.0"
 # The lowest Kubernetes minor the compatibility matrix tests (compat.yml,
 # docs/COMPATIBILITY.md). The -0 admits the pre-release suffixes managed
 # clusters report (v1.34.2-eks-..., v1.34.1-gke...).
@@ -42,7 +42,7 @@ annotations:
       url: https://github.com/MicheleCampi/vllm-coldstart-operator/blob/main/CHANGELOG.md
   artifacthub.io/images: |
     - name: vllm-coldstart-operator
-      image: ghcr.io/michelecampi/vllm-coldstart-operator:0.23.0
+      image: ghcr.io/michelecampi/vllm-coldstart-operator:0.24.0
     - name: model-fetch (spec.modelSignature, ADR-0033)
       image: docker.io/amazon/aws-cli:2.43.3@sha256:60216609894490414bd7b7e59738bd5fccbc885d131dd2d862c704766307c25d
     - name: model-verify (spec.modelSignature, ADR-0033)
@@ -82,9 +82,7 @@ annotations:
           - name: VLLM_CPU_KVCACHE_SPACE
             value: "1"
   artifacthub.io/changes: |
-    - kind: added
-      description: Chart published to oci://ghcr.io/michelecampi/charts, signed with cosign and attested (SLSA provenance), image pinned by digest
-    - kind: added
-      description: values.schema.json, chart README, Artifact Hub metadata, quickstart tested in CI, compatibility matrix
     - kind: changed
-      description: example.enabled defaults to false; the chart installs no workload
+      description: "VllmService phase Ready now also needs the rollout of the current spec to be complete; Updating while a new spec rolls out and the previous one serves (ADR-0034)"
+    - kind: added
+      description: "VllmService status: observedGeneration, readyReplicas, updatedReplicas"

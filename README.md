@@ -135,6 +135,8 @@ spec:
       stream: true
 ```
 
+A VllmService reads `Ready` only once its current spec serves (ADR-0034): while a new spec rolls out and the previous one still serves, the phase is `Updating`, with "rollout stuck (ProgressDeadlineExceeded)" when the Deployment gives up; `status.observedGeneration` says which spec the status describes.
+
 Weights can be required to carry a signature (ADR-0033). With `modelSignature`, the pod copies the `s3://` location, checks the copy with [OpenSSF Model Signing](https://github.com/sigstore/model-transparency) against the expected signer (Sigstore keyless), and vLLM serves the verified copy, read only; a missing signature, another signer or any changed, added or removed file stops the pod before vLLM starts:
 
 ```yaml
@@ -202,7 +204,7 @@ attested by the release workflow that builds the image it pins by digest
 
 ```bash
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.23.0 --namespace vllm-system --create-namespace --wait
+  --version 0.24.0 --namespace vllm-system --create-namespace --wait
 ```
 
 It installs the operator and its three CRDs, and no workload. The

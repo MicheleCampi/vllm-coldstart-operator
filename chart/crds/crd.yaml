@@ -387,9 +387,30 @@ spec:
               message:
                 description: Human-readable detail about the current phase.
                 type: string
+              observedGeneration:
+                description: |-
+                  The `metadata.generation` of this VllmService the status describes
+                  (ADR-0034): a client that changed the spec reads Ready as "my spec
+                  serves" only once this reaches its generation.
+                format: int64
+                nullable: true
+                type: integer
               phase:
-                description: 'Lifecycle phase: Pending -> Warming -> Ready.'
+                description: |-
+                  Lifecycle phase: Pending -> Warming -> Ready; Updating while a new
+                  spec rolls out and replicas of the previous one still serve
+                  (ADR-0034).
                 type: string
+              readyReplicas:
+                description: Replicas ready, whatever spec they run.
+                format: int32
+                nullable: true
+                type: integer
+              updatedReplicas:
+                description: Replicas on the current spec, ready or not.
+                format: int32
+                nullable: true
+                type: integer
             required:
             - message
             - phase

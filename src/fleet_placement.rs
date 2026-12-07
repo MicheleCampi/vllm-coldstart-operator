@@ -166,7 +166,9 @@ pub fn derive_warmth<'a>(
             continue;
         }
         let w = match phase {
-            Some("Ready") => Warmth::Warm,
+            // Updating: a new spec rolls out while the previous one's
+            // replicas serve, so the node still holds the model (ADR-0034).
+            Some("Ready") | Some("Updating") => Warmth::Warm,
             Some("Warming") => Warmth::Warming,
             _ => Warmth::Cold,
         };
