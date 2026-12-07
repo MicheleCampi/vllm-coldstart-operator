@@ -367,6 +367,7 @@ fn default_health_path() -> String {
 
 /// Observed state, written back by the operator.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct VllmServiceStatus {
     /// Lifecycle phase: Pending -> Warming -> Ready; Updating while a new
     /// spec rolls out and replicas of the previous one still serve
@@ -515,6 +516,21 @@ mod tests {
         let mut r = rollout(1, 1, 1, 1);
         r.generation = 3;
         assert_eq!(status_for(1, &r).0, "Updating");
+    }
+
+    #[test]
+    fn rollout_status_fields_are_camel_case_like_every_kubernetes_status() {
+        let st = VllmServiceStatus {
+            phase: "Updating".into(),
+            message: String::new(),
+            observed_generation: Some(2),
+            ready_replicas: Some(1),
+            updated_replicas: Some(0),
+        };
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["observedGeneration"], 2);
+        assert_eq!(v["readyReplicas"], 1);
+        assert_eq!(v["updatedReplicas"], 0);
     }
 
     #[test]

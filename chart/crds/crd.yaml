@@ -387,7 +387,7 @@ spec:
               message:
                 description: Human-readable detail about the current phase.
                 type: string
-              observed_generation:
+              observedGeneration:
                 description: |-
                   The `metadata.generation` of this VllmService the status describes
                   (ADR-0034): a client that changed the spec reads Ready as "my spec
@@ -401,12 +401,12 @@ spec:
                   spec rolls out and replicas of the previous one still serve
                   (ADR-0034).
                 type: string
-              ready_replicas:
+              readyReplicas:
                 description: Replicas ready, whatever spec they run.
                 format: int32
                 nullable: true
                 type: integer
-              updated_replicas:
+              updatedReplicas:
                 description: Replicas on the current spec, ready or not.
                 format: int32
                 nullable: true
