@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.26.0] — 2026-12-12
 ### Added
 - **`spec.runAsUser`** (ADR-0036): the pod runs as that user id, never root (`runAsNonRoot`, user, group and `fsGroup`, seccomp `RuntimeDefault` at pod level), with a writable home on an emptyDir at `/home/vllm` (`HOME`, `USER`, `LOGNAME`) and `modelCacheHostPath` mounted under it, so it is admitted where the namespace enforces Pod Security `restricted`. Unset, the pod is unchanged.
 - When the Deployment cannot create pods (`ReplicaFailure`: refused by Pod Security or a quota), its message is added to the VllmService status message, so a refused rollout reads `Stalled` with the reason on the service.
