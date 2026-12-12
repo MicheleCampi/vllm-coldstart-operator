@@ -6,6 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-12
+### Added
+- **`spec.runAsUser`** (ADR-0036): the pod runs as that user id, never root (`runAsNonRoot`, user, group and `fsGroup`, seccomp `RuntimeDefault` at pod level), with a writable home on an emptyDir at `/home/vllm` (`HOME`, `USER`, `LOGNAME`) and `modelCacheHostPath` mounted under it, so it is admitted where the namespace enforces Pod Security `restricted`. Unset, the pod is unchanged.
+- When the Deployment cannot create pods (`ReplicaFailure`: refused by Pod Security or a quota), its message is added to the VllmService status message, so a refused rollout reads `Stalled` with the reason on the service.
+- CI job "Pod Security restricted" (workflow `compatibility`): operator and served model in namespaces enforcing `restricted` on kind; without `runAsUser` the pod is refused and the service reads why, with it the model serves as user 1000.
+### Changed
+- The CPU example (`deploy/examples/qwen-0-5b-cpu.yaml`, the quickstart's) serves on vLLM CPU v0.35.0 (2026-12-08). The v0.34.0 image carries two fixable CRITICAL CVEs in `linux-libc-dev` (kernel headers, CVE-2026-89652 and CVE-2026-98805); v0.35.0 has none and 9 fixable HIGH against 84 (trivy, 2026-12-12).
+- Compatibility matrix: vLLM CPU v0.33.0-v0.35.0 (the current release and the two before it).
+### Fixed
+- The chart's install notes wait with `kubectl wait --for=condition=Ready`, as the quickstart does since 0.25.0, instead of on the phase.
+
 ## [0.25.0] — 2026-12-12
 ### Added
 - **Standard conditions on VllmService** (ADR-0035): `status.conditions` in the shape of `metav1.Condition`, with the types the Kubernetes status library (kstatus) reads: `Ready` (reason `Serving`, `NoReplicaReady`, `Warming`, `RollingOut` or `RolloutStuck`), `Reconciling` and `Stalled` (reason `ProgressDeadlineExceeded`). `kubectl wait --for=condition=Ready` works, and Flux or kpt read the service's health without a custom check. The phase stays and is derived from the same inputs.

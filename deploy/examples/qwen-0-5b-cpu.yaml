@@ -1,5 +1,5 @@
 # CPU-only serving, no GPU: gpu 0 with cpu and memory both set makes the
-# operator run `vllm serve` on the vLLM CPU release image v0.34.0 (an x86
+# operator run `vllm serve` on the vLLM CPU release image v0.35.0 (an x86
 # node with AVX-512). Without cpu or memory, gpu 0 stays the inert placeholder of
 # ci-placeholder.yaml. Memory is request = limit. The vLLM CPU image
 # reserves VLLM_CPU_KVCACHE_SPACE GiB of KV cache (4 by default, no CLI
@@ -15,7 +15,7 @@ spec:
   model: Qwen/Qwen2.5-0.5B-Instruct
   replicas: 1
   warmupStrategy: Eager
-  image: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+  image: docker.io/vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
   gpu: 0
   cpu: "1"
   memory: 6Gi

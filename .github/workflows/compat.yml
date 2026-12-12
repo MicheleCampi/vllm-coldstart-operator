@@ -7,6 +7,8 @@ name: compatibility
 #   upgrade     from the previous release's chart, without rolling a service
 #   vllm        real serving on the current vLLM CPU release and the two
 #               before it
+#   pod-security the operator and a served model in namespaces enforcing
+#               the Pod Security Standard restricted (ADR-0036)
 # The chart and the operator image are the ones the build job makes from the
 # commit under test; nothing is pulled from ghcr.io but the previous release.
 on:
@@ -34,7 +36,7 @@ env:
   KIND_VERSION: v0.33.0
   KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
   # The previous release, for the upgrade job.
-  PREV_TAG: v0.24.0
+  PREV_TAG: v0.25.0
   MODEL: Qwen/Qwen2.5-0.5B-Instruct
   MODEL_REVISION: 7ae557604adf67be50417f59c2c2f167def9a775
 
@@ -170,11 +172,11 @@ jobs:
       fail-fast: false
       matrix:
         # The current vLLM CPU release and the two before it, x86_64 tags by
-        # digest (Docker Hub, 2026-12-06).
+        # digest (Docker Hub, 2026-12-12: v0.35.0 published 2026-12-08).
         vllm:
-          - {version: v0.32.0, image: "docker.io/vllm/vllm-openai-cpu:v0.32.0-x86_64@sha256:827ef38187f9b52f2bb838695ef815ec5b65f4bf3e4c061b002b2b0a19cb0701"}
           - {version: v0.33.0, image: "docker.io/vllm/vllm-openai-cpu:v0.33.0-x86_64@sha256:4154467a886f8b7ffa9dbab32f873f5ca4528409d042a6ec866e8888223263d3"}
           - {version: v0.34.0, image: "docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4"}
+          - {version: v0.35.0, image: "docker.io/vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -256,6 +258,81 @@ jobs:
       - name: Make the model cache readable for the cache save
         if: always() && steps.model-cache.outputs.cache-hit != 'true'
         run: sudo chown -R "$(id -u):$(id -g)" "$HOME/hf-cache"
+
+  pod-security:
+    # ADR-0036: the operator and a served model where the namespaces enforce
+    # the Pod Security Standard restricted; protocol in
+    # hack/distribution/pod-security-check.sh (H1, H2).
+    name: Pod Security restricted, vLLM CPU v0.35.0 on kubernetes 1.36
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VLLM_CPU_IMAGE: docker.io/vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: dist
+      - name: Install kind and Helm (SHA-256 pinned)
+        run: |
+          bash hack/distribution/install-tools.sh kind "$KIND_VERSION" "$KIND_SHA256"
+          bash hack/distribution/install-tools.sh helm v4.3.2 d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      - name: Pull the vLLM CPU image from the project's mirror (as the vllm job)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          digest=${VLLM_CPU_IMAGE##*@}
+          repo=${VLLM_CPU_IMAGE%@*}
+          src=${repo%:*}@$digest
+          mirror=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vllm-cpu-mirror
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull -q "$mirror@$digest"; then
+            for i in 1 2 3; do
+              skopeo copy --all --preserve-digests --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+                "docker://$src" "docker://$mirror:${repo##*:}" && break
+              echo "mirror copy attempt $i failed, retrying in $((60 * i)) s"
+              sleep $((60 * i))
+            done
+            docker pull -q "$mirror@$digest"
+          fi
+          docker tag "$mirror@$digest" vllm-cpu-ci:v0.35.0
+      - name: kind cluster; the operator from the chart, in a namespace that enforces restricted
+        run: |
+          kind create cluster --name psa --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed --wait 120s
+          docker load -i dist/operator.tar > /dev/null
+          kind load docker-image "$(cat dist/operator-image.txt)" --name psa
+          kind load docker-image vllm-cpu-ci:v0.35.0 --name psa
+          kubectl create namespace vllm-system
+          kubectl label namespace vllm-system pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+          helm install vcso "$(ls dist/vllm-coldstart-operator-*.tgz)" --namespace vllm-system --wait --timeout 5m
+      - name: H1 refused without runAsUser, H2 served with it
+        env:
+          IMAGE: vllm-cpu-ci:v0.35.0
+          VLLM_VERSION: v0.35.0
+        run: bash hack/distribution/pod-security-check.sh
+      - name: State on failure
+        if: failure()
+        timeout-minutes: 3
+        run: |
+          k="kubectl --request-timeout=20s"
+          $k get vllmservice,deployment,replicaset,pods -A -o wide || true
+          $k get events -n restricted || true
+          $k describe pods -n restricted || true
+          $k logs -n restricted -l app=nonroot --all-containers --tail=150 || true
+          $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=100 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pod-security
+          path: pod-security-result.json
+          if-no-files-found: ignore
 
   report:
     name: report (H3, H4)

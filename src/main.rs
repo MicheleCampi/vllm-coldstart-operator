@@ -6,7 +6,9 @@ use futures::StreamExt;
 use k8s_openapi::api::apps::v1::{
     Deployment, DeploymentSpec, DeploymentStrategy, RollingUpdateDeployment,
 };
-use k8s_openapi::api::core::v1::{Capabilities, SeccompProfile, SecurityContext};
+use k8s_openapi::api::core::v1::{
+    Capabilities, PodSecurityContext, SeccompProfile, SecurityContext,
+};
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction,
     HostPathVolumeSource, Lifecycle, LifecycleHandler, PodSpec, PodTemplateSpec, Probe,
@@ -37,8 +39,9 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    conditions_for, metrics::Metrics, status_for, CpuPolicy, ModelSignature, Rollout, VllmService,
-    VllmServiceSpec, VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
+    conditions_for, metrics::Metrics, status_for, with_replica_failure, CpuPolicy, ModelSignature,
+    Rollout, VllmService, VllmServiceSpec, VllmServiceStatus, WarmupRequest, WarmupStrategy,
+    ZoneSpread, NON_ROOT_ENV, NON_ROOT_HOME, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -209,24 +212,32 @@ fn model_init_containers(
     security_context: &SecurityContext,
 ) -> Vec<Container> {
     let source = format!("{}/", svc.spec.model.trim_end_matches('/'));
-    let env: Vec<EnvVar> = svc
-        .spec
-        .env
-        .iter()
-        .filter(|v| !RESERVED_ENV.contains(&v.name.as_str()))
-        .map(|v| EnvVar {
-            name: v.name.clone(),
-            value: Some(v.value.clone()),
-            ..Default::default()
-        })
-        .collect();
+    let mut env: Vec<EnvVar> = non_root_env(&svc.spec);
+    env.extend(
+        svc.spec
+            .env
+            .iter()
+            .filter(|v| user_env_allowed(&svc.spec, &v.name))
+            .map(|v| EnvVar {
+                name: v.name.clone(),
+                value: Some(v.value.clone()),
+                ..Default::default()
+            }),
+    );
+    // ADR-0036: a non-root pod gives the verifier a writable home too
+    // (sigstore's trust root cache).
+    let home_env = non_root_env(&svc.spec);
     let mount = |read_only: bool| {
-        Some(vec![VolumeMount {
+        let mut m = vec![VolumeMount {
             name: "model".to_string(),
             mount_path: MODEL_DIR.to_string(),
             read_only: read_only.then_some(true),
             ..Default::default()
-        }])
+        }];
+        if svc.spec.run_as_user.is_some() {
+            m.push(home_mount());
+        }
+        Some(m)
     };
     let fetch = Container {
         name: "model-fetch".to_string(),
@@ -261,12 +272,46 @@ fn model_init_containers(
             sig.issuer.clone(),
             MODEL_DIR.to_string(),
         ]),
+        env: (!home_env.is_empty()).then_some(home_env),
         resources: Some(resources.clone()),
         volume_mounts: mount(true),
         security_context: Some(security_context.clone()),
         ..Default::default()
     };
     vec![fetch, verify]
+}
+
+/// ADR-0036: the variables a non-root pod needs (`runAsUser` set), else none.
+fn non_root_env(spec: &VllmServiceSpec) -> Vec<EnvVar> {
+    if spec.run_as_user.is_none() {
+        return Vec::new();
+    }
+    [
+        ("HOME", NON_ROOT_HOME),
+        ("USER", "vllm"),
+        ("LOGNAME", "vllm"),
+    ]
+    .iter()
+    .map(|(n, v)| EnvVar {
+        name: n.to_string(),
+        value: Some(v.to_string()),
+        ..Default::default()
+    })
+    .collect()
+}
+
+/// Whether `spec.env` may set this variable: never the operator's own, and
+/// not HOME, USER or LOGNAME when the operator sets them (ADR-0036).
+fn user_env_allowed(spec: &VllmServiceSpec, name: &str) -> bool {
+    !RESERVED_ENV.contains(&name) && !(spec.run_as_user.is_some() && NON_ROOT_ENV.contains(&name))
+}
+
+fn home_mount() -> VolumeMount {
+    VolumeMount {
+        name: "home".to_string(),
+        mount_path: NON_ROOT_HOME.to_string(),
+        ..Default::default()
+    }
 }
 
 fn is_serving(spec: &VllmServiceSpec) -> bool {
@@ -402,6 +447,16 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
             mount_path: "/dev/shm".to_string(),
             ..Default::default()
         }];
+        // ADR-0036: a writable home for a non-root pod, mounted before the
+        // model cache that sits under it.
+        if svc.spec.run_as_user.is_some() {
+            vols.push(Volume {
+                name: "home".to_string(),
+                empty_dir: Some(EmptyDirVolumeSource::default()),
+                ..Default::default()
+            });
+            mounts.push(home_mount());
+        }
         // Optional host-backed HuggingFace cache (spec.modelCacheHostPath):
         // mounting a node-local, pre-downloaded cache turns a cold start
         // from "re-download the weights from the HF CDN" into "load from
@@ -416,9 +471,15 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
                 }),
                 ..Default::default()
             });
+            // ADR-0036: under the non-root home when runAsUser is set.
+            let home = if svc.spec.run_as_user.is_some() {
+                NON_ROOT_HOME
+            } else {
+                "/root"
+            };
             mounts.push(VolumeMount {
                 name: "model-cache".to_string(),
-                mount_path: "/root/.cache/huggingface".to_string(),
+                mount_path: format!("{home}/.cache/huggingface"),
                 ..Default::default()
             });
         }
@@ -504,7 +565,7 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
     // the managed-cluster driver mount. Only meaningful on real GPU pods: a
     // CPU image keeps its own LD_LIBRARY_PATH (its oneDNN/torch libraries).
     let env = if serving {
-        let mut e = Vec::new();
+        let mut e = non_root_env(&svc.spec);
         if gpu {
             e.push(EnvVar {
                 name: "LD_LIBRARY_PATH".to_string(),
@@ -530,7 +591,7 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         // Engine settings without a CLI flag (VLLM_CPU_KVCACHE_SPACE). The
         // operator's own variables above are never overridden.
         for v in &svc.spec.env {
-            if !RESERVED_ENV.contains(&v.name.as_str()) {
+            if user_env_allowed(&svc.spec, &v.name) {
                 e.push(EnvVar {
                     name: v.name.clone(),
                     value: Some(v.value.clone()),
@@ -543,9 +604,11 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         None
     };
     // T5 (threat model): no privilege escalation, no Linux capabilities,
-    // runtime-default seccomp. runAsNonRoot is NOT set: the image is
-    // user-supplied and vllm/vllm-openai runs as root.
+    // runtime-default seccomp. runAsNonRoot only with spec.runAsUser
+    // (ADR-0036): the image is user-supplied and vllm/vllm-openai runs as
+    // root.
     let security_context = SecurityContext {
+        run_as_non_root: svc.spec.run_as_user.map(|_| true),
         allow_privilege_escalation: Some(false),
         capabilities: Some(Capabilities {
             drop: Some(vec!["ALL".to_string()]),
@@ -633,6 +696,20 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         }]
     });
 
+    // ADR-0036: the pod as a whole runs as spec.runAsUser, never root, its
+    // volumes group-owned by it; runtime-default seccomp at pod level too.
+    let pod_security_context = svc.spec.run_as_user.map(|uid| PodSecurityContext {
+        run_as_non_root: Some(true),
+        run_as_user: Some(uid),
+        run_as_group: Some(uid),
+        fs_group: Some(uid),
+        seccomp_profile: Some(SeccompProfile {
+            type_: "RuntimeDefault".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
     let template = PodTemplateSpec {
         metadata: Some(ObjectMeta {
             labels: Some(pod_labels),
@@ -647,6 +724,7 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
             node_selector,
             topology_spread_constraints,
             volumes,
+            security_context: pod_security_context,
             termination_grace_period_seconds: Some(if serving {
                 TERMINATION_GRACE_SECONDS
             } else {
@@ -882,6 +960,13 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
     //    replicas, and whether they run the current spec (ADR-0034).
     let desired_replicas = svc.spec.replicas;
     let st = applied.status.clone().unwrap_or_default();
+    // ADR-0036: why the ReplicaSet could not create pods (admission, such
+    // as Pod Security, or quota), so that it reads on the service itself.
+    let replica_failure = st.conditions.iter().flatten().find_map(|c| {
+        (c.type_ == "ReplicaFailure" && c.status == "True")
+            .then(|| c.message.clone())
+            .flatten()
+    });
     let rollout = Rollout {
         generation: applied.metadata.generation.unwrap_or(0),
         observed_generation: st.observed_generation.unwrap_or(0),
@@ -897,6 +982,7 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
     };
     let ready_replicas = rollout.ready;
     let (phase, message) = status_for(desired_replicas, &rollout);
+    let message = with_replica_failure(message, replica_failure.as_deref());
     // ADR-0035: standard conditions next to the phase; a condition keeps its
     // lastTransitionTime while its status does not change.
     let previous = svc
@@ -1869,6 +1955,142 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
             .template
             .spec
             .unwrap()
+    }
+
+    // ADR-0036: the Pod Security Standard `restricted`, as the API server
+    // checks it, on every container of the pod.
+    fn assert_restricted(pod: &PodSpec) {
+        let psc = pod.security_context.as_ref().expect("pod security context");
+        assert_eq!(psc.run_as_non_root, Some(true));
+        assert!(psc.run_as_user.is_some_and(|u| u > 0));
+        assert_eq!(
+            psc.seccomp_profile.as_ref().map(|p| p.type_.as_str()),
+            Some("RuntimeDefault")
+        );
+        for v in pod.volumes.iter().flatten() {
+            assert!(v.host_path.is_none(), "hostPath volume {}", v.name);
+        }
+        let all = pod
+            .containers
+            .iter()
+            .chain(pod.init_containers.iter().flatten());
+        for c in all {
+            let sc = c
+                .security_context
+                .as_ref()
+                .expect("container security context");
+            assert_eq!(sc.allow_privilege_escalation, Some(false), "{}", c.name);
+            assert_eq!(sc.run_as_non_root, Some(true), "{}", c.name);
+            assert_eq!(
+                sc.capabilities.as_ref().and_then(|c| c.drop.clone()),
+                Some(vec!["ALL".to_string()]),
+                "{}",
+                c.name
+            );
+            assert!(
+                sc.privileged.is_none() && sc.run_as_user.is_none(),
+                "{}",
+                c.name
+            );
+        }
+    }
+
+    fn env_of(c: &Container, name: &str) -> Vec<String> {
+        c.env
+            .iter()
+            .flatten()
+            .filter(|e| e.name == name)
+            .filter_map(|e| e.value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn run_as_user_makes_a_serving_pod_restricted() {
+        let pod = pod_of(&svc_with(json!({
+            "model": "Qwen/Qwen2.5-0.5B-Instruct", "gpu": 0, "cpu": "1", "memory": "6Gi",
+            "runAsUser": 1000,
+            "env": [{"name": "HOME", "value": "/root"}, {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "1"}]
+        })));
+        assert_restricted(&pod);
+        let psc = pod.security_context.as_ref().unwrap();
+        assert_eq!(
+            (psc.run_as_user, psc.run_as_group, psc.fs_group),
+            (Some(1000), Some(1000), Some(1000))
+        );
+        let c = &pod.containers[0];
+        // The operator's HOME wins over spec.env's; other variables pass.
+        assert_eq!(env_of(c, "HOME"), [NON_ROOT_HOME]);
+        assert_eq!(env_of(c, "USER"), ["vllm"]);
+        assert_eq!(env_of(c, "VLLM_CPU_KVCACHE_SPACE"), ["1"]);
+        let home = pod
+            .volumes
+            .iter()
+            .flatten()
+            .find(|v| v.name == "home")
+            .expect("home volume");
+        assert!(home.empty_dir.is_some());
+        assert!(c
+            .volume_mounts
+            .iter()
+            .flatten()
+            .any(|m| m.name == "home" && m.mount_path == NON_ROOT_HOME));
+    }
+
+    #[test]
+    fn run_as_user_covers_the_signed_model_init_containers() {
+        let pod = pod_of(&signed_svc(json!({"runAsUser": 65532})));
+        assert_restricted(&pod);
+        for c in pod.init_containers.iter().flatten() {
+            assert_eq!(env_of(c, "HOME"), [NON_ROOT_HOME], "{}", c.name);
+            assert!(
+                c.volume_mounts.iter().flatten().any(|m| m.name == "home"),
+                "{}",
+                c.name
+            );
+        }
+        // The fetch still gets the spec's plain env, never the API key.
+        let fetch = &pod.init_containers.as_ref().unwrap()[0];
+        assert_eq!(env_of(fetch, "AWS_REGION"), ["eu-west-1"]);
+        assert!(env_of(fetch, "VLLM_API_KEY").is_empty());
+    }
+
+    #[test]
+    fn run_as_user_moves_the_model_cache_under_the_home() {
+        let pod = pod_of(&svc_with(json!({
+            "model": "m", "gpu": 1, "runAsUser": 1000, "modelCacheHostPath": "/opt/hf-cache"
+        })));
+        let mounts: Vec<_> = pod.containers[0].volume_mounts.iter().flatten().collect();
+        let at = |n: &str| mounts.iter().position(|m| m.name == n).expect(n);
+        assert_eq!(
+            mounts[at("model-cache")].mount_path,
+            "/home/vllm/.cache/huggingface"
+        );
+        // The home is mounted before the cache that sits under it.
+        assert!(at("home") < at("model-cache"));
+    }
+
+    #[test]
+    fn without_run_as_user_nothing_changes() {
+        let pod = pod_of(&svc_with(json!({
+            "model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi",
+            "env": [{"name": "HOME", "value": "/data"}]
+        })));
+        assert!(pod.security_context.is_none());
+        let c = &pod.containers[0];
+        let sc = c.security_context.as_ref().unwrap();
+        assert!(sc.run_as_non_root.is_none());
+        assert_eq!(env_of(c, "HOME"), ["/data"]);
+        assert!(pod.volumes.iter().flatten().all(|v| v.name != "home"));
+    }
+
+    #[test]
+    fn run_as_user_keeps_the_placeholder_inert_and_non_root() {
+        let pod = pod_of(&svc_with(
+            json!({"model": "m", "gpu": 0, "runAsUser": 1000}),
+        ));
+        assert_restricted(&pod);
+        assert!(pod.volumes.is_none());
+        assert!(pod.containers[0].env.is_none());
     }
 
     #[test]

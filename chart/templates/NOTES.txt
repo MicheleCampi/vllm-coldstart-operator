@@ -8,7 +8,7 @@ namespaces. Check it is running:
 Serve a small model on CPU (no GPU needed; vLLM CPU image, x86):
 
   kubectl apply -f https://raw.githubusercontent.com/MicheleCampi/vllm-coldstart-operator/v{{ .Chart.AppVersion }}/deploy/examples/qwen-0-5b-cpu.yaml
-  kubectl wait vllmservice/qwen-0-5b-cpu --for=jsonpath='{.status.phase}'=Ready --timeout=15m
+  kubectl wait vllmservice/qwen-0-5b-cpu --for=condition=Ready --timeout=15m
 
 Upgrading: Helm does not update CRDs. Before each `helm upgrade`, apply the
 CRDs of the new release (chart/crds/crd.yaml at its tag); see CHANGELOG.md.
