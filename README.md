@@ -1,6 +1,6 @@
 # vllm-coldstart-operator
 
-[![ci](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/ci.yml/badge.svg)](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/ci.yml) [![release-image](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/release-image.yml/badge.svg)](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/release-image.yml)
+[![ci](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/ci.yml/badge.svg)](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/ci.yml) [![release-image](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/release-image.yml/badge.svg)](https://github.com/MicheleCampi/vllm-coldstart-operator/actions/workflows/release-image.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/MicheleCampi/vllm-coldstart-operator/badge)](https://scorecard.dev/viewer/?uri=github.com/MicheleCampi/vllm-coldstart-operator)
 
 A Kubernetes operator, written in Rust with [kube-rs](https://kube.rs/), that manages vLLM inference workloads and treats **cold start as a first-class signal** — first for single-service lifecycle, now as the basis for **GPU fleet orchestration under spot preemption**, validated with measured data on real GPUs.
 
