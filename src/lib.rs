@@ -219,7 +219,23 @@ pub struct VllmServiceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 30, max = 86400))]
     pub progress_deadline_seconds: Option<i32>,
+    /// Run every container of the pod as this user id, never root, so the
+    /// pod is admitted in a namespace that enforces the Pod Security
+    /// Standard `restricted` (ADR-0036). The operator then sets
+    /// `runAsNonRoot`, this user and group, `fsGroup`, a writable home on an
+    /// emptyDir at /home/vllm (HOME, USER and LOGNAME for the engine's
+    /// caches) and mounts `modelCacheHostPath` under that home. Unset (the
+    /// default): the image's own user, root for vllm/vllm-openai, admitted
+    /// at `baseline` but not at `restricted`. `modelCacheHostPath` is a
+    /// hostPath volume, which `restricted` refuses whatever the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub run_as_user: Option<i64>,
 }
+
+/// Home of a pod that runs as `runAsUser` (ADR-0036): an emptyDir, so the
+/// engine's caches (Hugging Face, vLLM, torch) are writable for any user id.
+pub const NON_ROOT_HOME: &str = "/home/vllm";
 
 /// OIDC issuer of GitHub Actions: the default signer of `modelSignature`.
 pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
@@ -308,6 +324,11 @@ pub enum ZoneSpread {
 /// Environment variables the operator sets itself; `spec.env` cannot
 /// override them.
 pub const RESERVED_ENV: [&str; 2] = ["LD_LIBRARY_PATH", "VLLM_API_KEY"];
+
+/// Set by the operator when `runAsUser` is (ADR-0036); `spec.env` cannot
+/// override them then. `USER` and `LOGNAME` let `getpass.getuser()` answer
+/// for a user id with no entry in the image's /etc/passwd (torch calls it).
+pub const NON_ROOT_ENV: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 
 /// One environment variable with a literal value.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq)]
@@ -514,6 +535,16 @@ pub fn rollout_wait(desired: i32, r: &Rollout) -> String {
     }
 }
 
+/// ADR-0036: the Deployment's `ReplicaFailure` message, when pods cannot be
+/// created at all (refused at admission by Pod Security or a quota), added
+/// to the status message so that `kubectl get` and the conditions show why.
+pub fn with_replica_failure(message: String, failure: Option<&str>) -> String {
+    match failure.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => format!("{message}; pods not created: {f}"),
+        None => message,
+    }
+}
+
 pub const CONDITION_READY: &str = "Ready";
 pub const CONDITION_RECONCILING: &str = "Reconciling";
 pub const CONDITION_STALLED: &str = "Stalled";
@@ -625,6 +656,19 @@ pub fn phase_for(desired: i32, ready: i32) -> (&'static str, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::with_replica_failure;
+
+    #[test]
+    fn a_replica_failure_reads_on_the_status_message() {
+        let refused = "pods \"r-1\" is forbidden: violates PodSecurity \"restricted:latest\": runAsNonRoot != true";
+        assert_eq!(
+            with_replica_failure("0/1 replicas ready".into(), Some(refused)),
+            format!("0/1 replicas ready; pods not created: {refused}")
+        );
+        assert_eq!(with_replica_failure("m".into(), None), "m");
+        assert_eq!(with_replica_failure("m".into(), Some("  ")), "m");
+    }
+
     #[test]
     fn default_image_is_pinned_not_latest() {
         // Admission policies such as Kyverno disallow-latest-tag reject

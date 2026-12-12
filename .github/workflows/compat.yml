@@ -7,6 +7,8 @@ name: compatibility
 #   upgrade     from the previous release's chart, without rolling a service
 #   vllm        real serving on the current vLLM CPU release and the two
 #               before it
+#   pod-security the operator and a served model in namespaces enforcing
+#               the Pod Security Standard restricted (ADR-0036)
 # The chart and the operator image are the ones the build job makes from the
 # commit under test; nothing is pulled from ghcr.io but the previous release.
 on:
@@ -256,6 +258,81 @@ jobs:
       - name: Make the model cache readable for the cache save
         if: always() && steps.model-cache.outputs.cache-hit != 'true'
         run: sudo chown -R "$(id -u):$(id -g)" "$HOME/hf-cache"
+
+  pod-security:
+    # ADR-0036: the operator and a served model where the namespaces enforce
+    # the Pod Security Standard restricted; protocol in
+    # hack/distribution/pod-security-check.sh (H1, H2).
+    name: Pod Security restricted, vLLM CPU v0.35.0 on kubernetes 1.36
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VLLM_CPU_IMAGE: docker.io/vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: dist
+      - name: Install kind and Helm (SHA-256 pinned)
+        run: |
+          bash hack/distribution/install-tools.sh kind "$KIND_VERSION" "$KIND_SHA256"
+          bash hack/distribution/install-tools.sh helm v4.3.2 d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      - name: Pull the vLLM CPU image from the project's mirror (as the vllm job)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          digest=${VLLM_CPU_IMAGE##*@}
+          repo=${VLLM_CPU_IMAGE%@*}
+          src=${repo%:*}@$digest
+          mirror=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vllm-cpu-mirror
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull -q "$mirror@$digest"; then
+            for i in 1 2 3; do
+              skopeo copy --all --preserve-digests --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+                "docker://$src" "docker://$mirror:${repo##*:}" && break
+              echo "mirror copy attempt $i failed, retrying in $((60 * i)) s"
+              sleep $((60 * i))
+            done
+            docker pull -q "$mirror@$digest"
+          fi
+          docker tag "$mirror@$digest" vllm-cpu-ci:v0.35.0
+      - name: kind cluster; the operator from the chart, in a namespace that enforces restricted
+        run: |
+          kind create cluster --name psa --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed --wait 120s
+          docker load -i dist/operator.tar > /dev/null
+          kind load docker-image "$(cat dist/operator-image.txt)" --name psa
+          kind load docker-image vllm-cpu-ci:v0.35.0 --name psa
+          kubectl create namespace vllm-system
+          kubectl label namespace vllm-system pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+          helm install vcso "$(ls dist/vllm-coldstart-operator-*.tgz)" --namespace vllm-system --wait --timeout 5m
+      - name: H1 refused without runAsUser, H2 served with it
+        env:
+          IMAGE: vllm-cpu-ci:v0.35.0
+          VLLM_VERSION: v0.35.0
+        run: bash hack/distribution/pod-security-check.sh
+      - name: State on failure
+        if: failure()
+        timeout-minutes: 3
+        run: |
+          k="kubectl --request-timeout=20s"
+          $k get vllmservice,deployment,replicaset,pods -A -o wide || true
+          $k get events -n restricted || true
+          $k describe pods -n restricted || true
+          $k logs -n restricted -l app=nonroot --all-containers --tail=150 || true
+          $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=100 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pod-security
+          path: pod-security-result.json
+          if-no-files-found: ignore
 
   report:
     name: report (H3, H4)

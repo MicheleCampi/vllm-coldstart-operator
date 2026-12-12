@@ -279,6 +279,21 @@ spec:
                 description: Number of replicas to run.
                 format: int32
                 type: integer
+              runAsUser:
+                description: |-
+                  Run every container of the pod as this user id, never root, so the
+                  pod is admitted in a namespace that enforces the Pod Security
+                  Standard `restricted` (ADR-0036). The operator then sets
+                  `runAsNonRoot`, this user and group, `fsGroup`, a writable home on an
+                  emptyDir at /home/vllm (HOME, USER and LOGNAME for the engine's
+                  caches) and mounts `modelCacheHostPath` under that home. Unset (the
+                  default): the image's own user, root for vllm/vllm-openai, admitted
+                  at `baseline` but not at `restricted`. `modelCacheHostPath` is a
+                  hostPath volume, which `restricted` refuses whatever the user.
+                format: int64
+                minimum: 1.0
+                nullable: true
+                type: integer
               runtimeClassName:
                 description: |-
                   RuntimeClass for the workload pod. Cluster-dependent: K3s GPU nodes

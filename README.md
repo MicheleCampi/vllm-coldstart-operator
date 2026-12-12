@@ -137,6 +137,8 @@ spec:
 
 A VllmService reads `Ready` only once its current spec serves (ADR-0034): while a new spec rolls out and the previous one still serves, the phase is `Updating`, with "rollout stuck (ProgressDeadlineExceeded)" when the Deployment gives up; `status.observedGeneration` says which spec the status describes. Next to the phase, `status.conditions` carries the standard `Ready`, `Reconciling` and `Stalled` (ADR-0035), so `kubectl wait --for=condition=Ready`, Flux or kpt read the service's health without knowing its phases; `spec.progressDeadlineSeconds` sets how soon a stuck rollout reads `Stalled`.
 
+With `spec.runAsUser` the served pod runs as that user, never root, with a writable home for the engine's caches, so it is admitted where the namespace enforces the Pod Security Standard `restricted` (ADR-0036); a pod refused at admission reads on the service itself (`Stalled`, with the refusal in the message). CI proves both on kind, with the operator's own namespace enforcing `restricted` too.
+
 Weights can be required to carry a signature (ADR-0033). With `modelSignature`, the pod copies the `s3://` location, checks the copy with [OpenSSF Model Signing](https://github.com/sigstore/model-transparency) against the expected signer (Sigstore keyless), and vLLM serves the verified copy, read only; a missing signature, another signer or any changed, added or removed file stops the pod before vLLM starts:
 
 ```yaml
