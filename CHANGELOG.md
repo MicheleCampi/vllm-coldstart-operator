@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Security
+- Dependencies updated (`cargo update`): 22 RustSec advisories closed, among them `rustls` 0.23.42, `rustls-webpki`, `quinn-proto`, `tokio` 1.52.3, `serde_json` 1.0.150, `kube-client` 5.1.0 and `url` 2.5.8 (OpenSSF Scorecard Vulnerabilities, 2026-12-12).
+- `chrono` (unmaintained, RUSTSEC-2026-0543) replaced by `jiff`, the time crate `k8s-openapi` already uses; `serde_yaml` (deprecated, `unsafe-libyaml` RUSTSEC-2024-0449) replaced by `serde_norway` in `crdgen`, whose output is byte-identical.
+- TLS uses the rustls `aws-lc-rs` provider, which offers post-quantum key exchange (X25519MLKEM768); rustls 0.23.46 deprecates the `ring` provider.
+- CI fails on any RustSec advisory, unmaintained crate included (`cargo audit --deny warnings`).
+- Release workflows are read-only at the top; only the jobs that publish get `packages`, `id-token` and `attestations` write.
 
 ## [0.26.0] — 2026-12-12
 ### Added

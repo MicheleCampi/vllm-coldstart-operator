@@ -6,9 +6,9 @@ use vllm_coldstart_operator::VllmService;
 
 fn main() {
     let docs = [
-        serde_yaml::to_string(&VllmService::crd()).unwrap(),
-        serde_yaml::to_string(&FleetService::crd()).unwrap(),
-        serde_yaml::to_string(&NodeState::crd()).unwrap(),
+        serde_norway::to_string(&VllmService::crd()).unwrap(),
+        serde_norway::to_string(&FleetService::crd()).unwrap(),
+        serde_norway::to_string(&NodeState::crd()).unwrap(),
     ];
     print!("{}", docs.join("---\n"));
 }

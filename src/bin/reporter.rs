@@ -33,7 +33,7 @@
 //!     by design.
 
 use anyhow::{bail, Context as _};
-use chrono::Utc;
+use jiff::Timestamp;
 use kube::{
     api::{Api, Patch, PatchParams, PostParams},
     Client,
@@ -564,9 +564,11 @@ async fn main() -> anyhow::Result<()> {
     // Two rustls crypto providers reach the tree (kube pulls ring,
     // reqwest's feature graph pulls aws-lc-rs): auto-detection refuses to
     // pick one at runtime, so install explicitly before any TLS init.
-    rustls::crypto::ring::default_provider()
+    // aws-lc-rs: rustls 0.23.46 deprecates the ring provider because it
+    // has no post-quantum key exchange; aws-lc-rs offers X25519MLKEM768.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
-        .expect("install rustls ring provider before any TLS use");
+        .expect("install rustls aws-lc-rs provider before any TLS use");
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -627,7 +629,7 @@ async fn main() -> anyhow::Result<()> {
         // instant it was taken; a sample that produced nothing leaves the
         // previous pair untouched, so the value republished below keeps the
         // timestamp of when it was actually measured.
-        let measured_at = Utc::now().to_rfc3339();
+        let measured_at = Timestamp::now().to_string();
         if let Some(v) = s.kv_cache_hit_rate {
             last_hit_rate = Some((v, measured_at.clone()));
         }
@@ -637,7 +639,7 @@ async fn main() -> anyhow::Result<()> {
 
         let patch = json!({"status": {
             "observedGeneration": generation,
-            "lastReportTime": Utc::now().to_rfc3339(),
+            "lastReportTime": Timestamp::now().to_string(),
             "gpuUtilization": s.gpu_utilization,
             "gpuMemoryUsedBytes": s.gpu_memory_used_bytes,
             "activeServiceCount": s.active_service_count,

@@ -188,6 +188,14 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Dependency advisories (RustSec)
+        # The same advisories OSV feeds to the Scorecard Vulnerabilities
+        # check, caught on the PR that brings them. --deny warnings also
+        # fails on unmaintained and yanked crates.
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked --quiet
+          cargo audit --deny warnings
+
       - name: Build release
         run: cargo build --release
 
