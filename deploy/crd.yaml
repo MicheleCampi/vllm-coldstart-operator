@@ -260,6 +260,20 @@ spec:
                 - percentile
                 - ttftSeconds
                 type: object
+              progressDeadlineSeconds:
+                description: |-
+                  Seconds a rollout of a new spec may go without progress before the
+                  Deployment reports it stuck (`progressDeadlineSeconds`), and the
+                  VllmService with it: condition `Stalled=True`, `Ready=False` with
+                  reason `RolloutStuck` (ADR-0035). Unset (the default): the
+                  Deployment default, 600 s. Raise it for models whose cold start
+                  takes longer (weights of tens of GB on a cold node); lower it where
+                  a stuck promotion must page sooner.
+                format: int32
+                maximum: 86400.0
+                minimum: 30.0
+                nullable: true
+                type: integer
               replicas:
                 default: 1
                 description: Number of replicas to run.
@@ -384,6 +398,47 @@ spec:
             description: Observed state, written back by the operator.
             nullable: true
             properties:
+              conditions:
+                description: |-
+                  Standard conditions (ADR-0035), in the shape of `metav1.Condition`
+                  and with the types the Kubernetes status library (kstatus: Flux,
+                  kpt, cli-utils) reads: `Ready`, `Reconciling`, `Stalled`. So
+                  `kubectl wait --for=condition=Ready` and generic health checks work
+                  without knowing this operator's phases.
+                items:
+                  description: One condition, in the shape of `metav1.Condition` (ADR-0035).
+                  properties:
+                    lastTransitionTime:
+                      description: When `status` last changed (RFC 3339).
+                      type: string
+                    message:
+                      description: Detail, for people.
+                      type: string
+                    observedGeneration:
+                      description: The VllmService generation the condition was computed for.
+                      format: int64
+                      nullable: true
+                      type: integer
+                    reason:
+                      description: CamelCase reason, for machines.
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`.'
+                      type: string
+                    type:
+                      description: '`Ready`, `Reconciling` or `Stalled`.'
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               message:
                 description: Human-readable detail about the current phase.
                 type: string

@@ -386,6 +386,55 @@ jobs:
           cat operator.log
           exit 1
 
+      - name: Standard conditions follow a stuck rollout and its recovery (ADR-0035)
+        # The F1 case of model-promotion-bridge's e2e, on the placeholder: a
+        # new spec whose pod cannot start while the previous one serves. The
+        # VllmService must say Ready=False RolloutStuck and Stalled=True once
+        # the Deployment's progress deadline passes, keep the phase Updating,
+        # and no longer write "1/1 on the current spec" (it counted the pod
+        # that never started). Back to a good image, Ready=True again.
+        run: |
+          set -u
+          c() { kubectl get vllmservice ci-placeholder -o jsonpath="{.status.conditions[?(@.type==\"$1\")].$2}"; }
+          kubectl wait --for=condition=Ready vllmservice/ci-placeholder --timeout=60s
+          [ "$(c Stalled status)" = False ] && [ "$(c Reconciling status)" = False ] \
+            || { echo "::error::served spec: Stalled=$(c Stalled status) Reconciling=$(c Reconciling status)"; exit 1; }
+          t_ready=$(c Ready lastTransitionTime)
+          # The API server bounds the deadline (30..86400 s).
+          if kubectl patch vllmservice ci-placeholder --type merge --dry-run=server \
+               -p '{"spec":{"progressDeadlineSeconds":10}}' >/dev/null 2>&1; then
+            echo "::error::progressDeadlineSeconds 10 admitted"; exit 1
+          fi
+          kubectl patch vllmservice ci-placeholder --type merge \
+            -p '{"spec":{"progressDeadlineSeconds":30,"image":"registry.k8s.io/pause:0.0.0-adr0035-does-not-exist"}}'
+          gen=$(kubectl get vllmservice ci-placeholder -o jsonpath='{.metadata.generation}')
+          [ "$(kubectl get deployment ci-placeholder -o jsonpath='{.spec.progressDeadlineSeconds}')" = 30 ] \
+            || { echo "::error::progressDeadlineSeconds did not reach the Deployment"; exit 1; }
+          for i in $(seq 1 30); do
+            echo "[$i] phase=$(kubectl get vllmservice ci-placeholder -o jsonpath='{.status.phase}') Ready=$(c Ready status)/$(c Ready reason) Reconciling=$(c Reconciling status) Stalled=$(c Stalled status)"
+            [ "$(c Stalled status)" = True ] && break
+            sleep 5
+          done
+          kubectl get vllmservice ci-placeholder -o yaml
+          phase=$(kubectl get vllmservice ci-placeholder -o jsonpath='{.status.phase}')
+          msg=$(kubectl get vllmservice ci-placeholder -o jsonpath='{.status.message}')
+          bad=0
+          [ "$(c Stalled status)" = True ] && [ "$(c Stalled reason)" = ProgressDeadlineExceeded ] || { echo "::error::not Stalled after 150 s"; bad=1; }
+          [ "$(c Ready status)" = False ] && [ "$(c Ready reason)" = RolloutStuck ] || { echo "::error::Ready is $(c Ready status)/$(c Ready reason), want False/RolloutStuck"; bad=1; }
+          [ "$(c Ready observedGeneration)" = "$gen" ] || { echo "::error::Ready observedGeneration $(c Ready observedGeneration), want $gen"; bad=1; }
+          [ "$phase" = Updating ] || { echo "::error::phase $phase, want Updating"; bad=1; }
+          case "$msg" in *"on the current spec,"*) echo "::error::message still counts the pod that never started: $msg"; bad=1;; esac
+          case "$msg" in *"1 replica of the previous spec still running"*) ;; *) echo "::error::message does not say the old replica serves: $msg"; bad=1;; esac
+          # The previous spec still serves through all of this.
+          [ "$(kubectl get deployment ci-placeholder -o jsonpath='{.status.availableReplicas}')" -ge 1 ] || { echo "::error::no replica available"; bad=1; }
+          [ "$bad" = 0 ] || { cat operator.log | tail -40; exit 1; }
+          echo "stuck rollout: Ready=False RolloutStuck, Stalled=True, phase Updating, previous spec serving"
+          kubectl patch vllmservice ci-placeholder --type merge -p '{"spec":{"image":"registry.k8s.io/pause:3.10"}}'
+          kubectl wait --for=condition=Ready vllmservice/ci-placeholder --timeout=120s
+          kubectl wait --for=condition=Stalled=False vllmservice/ci-placeholder --timeout=60s
+          [ "$(c Ready lastTransitionTime)" != "$t_ready" ] || { echo "::error::Ready lastTransitionTime did not move"; exit 1; }
+          echo "recovered: Ready=True Serving, Stalled=False; Ready lastTransitionTime $t_ready -> $(c Ready lastTransitionTime)"
+
       - name: Verify owner reference and garbage collection
         run: |
           owner=$(kubectl get deployment ci-placeholder -o jsonpath='{.metadata.ownerReferences[0].kind}')

@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-12
+### Added
+- **Standard conditions on VllmService** (ADR-0035): `status.conditions` in the shape of `metav1.Condition`, with the types the Kubernetes status library (kstatus) reads: `Ready` (reason `Serving`, `NoReplicaReady`, `Warming`, `RollingOut` or `RolloutStuck`), `Reconciling` and `Stalled` (reason `ProgressDeadlineExceeded`). `kubectl wait --for=condition=Ready` works, and Flux or kpt read the service's health without a custom check. The phase stays and is derived from the same inputs.
+- **`spec.progressDeadlineSeconds`** (30-86400, API server enforced): how long a rollout may go without progress before the service reads `Stalled`. Unset keeps the Deployment default, 600 s.
+- CI on kind: a new spec whose image cannot be pulled, with the previous spec serving, reads `Ready=False RolloutStuck`, `Stalled=True` and phase `Updating` within the deadline; back to a good image it reads `Ready=True` again.
+### Fixed
+- **The `Updating` message no longer reads as if the new spec served.** 0.24.0 wrote "1/1 replicas ready; 1/1 on the current spec" for a new pod that never started: the second number counted pods created, not pods serving. The message now says what the Deployment knows, in the words of `kubectl rollout status` (for example "1 replica of the previous spec still running").
+### Changed
+- The quickstart waits with `--for=condition=Ready`.
+- The compatibility upgrade job starts from v0.24.0 (was v0.22.0).
+### Upgrading
+- New optional spec and status fields: apply the new CRDs. Services do not roll.
+
 ## [0.24.0] — 2026-12-07
 ### Changed
 - **A VllmService reads Ready only once its current spec serves** (ADR-0034). Until 0.23.0 the phase came from ready replicas only, so a new spec whose pod could not start (model-promotion-bridge's e2e: weights changed after signing, the pod in `Init:Error`) read Ready while the previous spec's replica served. Ready now also needs the rollout to be complete, as `kubectl rollout status` decides it; while the previous spec serves the phase is the new `Updating`, with "rollout stuck (ProgressDeadlineExceeded)" in the message when the Deployment says so. FleetService and warmth read an Updating child as serving, as before.

@@ -209,6 +209,16 @@ pub struct VllmServiceSpec {
     /// constraint. Ignored when `nodeName` pins the replica.
     #[serde(default)]
     pub zone_spread: ZoneSpread,
+    /// Seconds a rollout of a new spec may go without progress before the
+    /// Deployment reports it stuck (`progressDeadlineSeconds`), and the
+    /// VllmService with it: condition `Stalled=True`, `Ready=False` with
+    /// reason `RolloutStuck` (ADR-0035). Unset (the default): the
+    /// Deployment default, 600 s. Raise it for models whose cold start
+    /// takes longer (weights of tens of GB on a cold node); lower it where
+    /// a stuck promotion must page sooner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 30, max = 86400))]
+    pub progress_deadline_seconds: Option<i32>,
 }
 
 /// OIDC issuer of GitHub Actions: the default signer of `modelSignature`.
@@ -386,6 +396,34 @@ pub struct VllmServiceStatus {
     /// Replicas on the current spec, ready or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_replicas: Option<i32>,
+    /// Standard conditions (ADR-0035), in the shape of `metav1.Condition`
+    /// and with the types the Kubernetes status library (kstatus: Flux,
+    /// kpt, cli-utils) reads: `Ready`, `Reconciling`, `Stalled`. So
+    /// `kubectl wait --for=condition=Ready` and generic health checks work
+    /// without knowing this operator's phases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["type"]))]
+    pub conditions: Vec<Condition>,
+}
+
+/// One condition, in the shape of `metav1.Condition` (ADR-0035).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Condition {
+    /// `Ready`, `Reconciling` or `Stalled`.
+    #[serde(rename = "type")]
+    pub type_: String,
+    /// `True`, `False` or `Unknown`.
+    pub status: String,
+    /// CamelCase reason, for machines.
+    pub reason: String,
+    /// Detail, for people.
+    pub message: String,
+    /// When `status` last changed (RFC 3339).
+    pub last_transition_time: String,
+    /// The VllmService generation the condition was computed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
 }
 
 /// What the owned Deployment reports about its rollout (ADR-0034).
@@ -427,20 +465,137 @@ impl Rollout {
 /// previous spec still serve it is Updating.
 pub fn status_for(desired: i32, r: &Rollout) -> (&'static str, String) {
     if r.complete(desired) || r.ready == 0 {
-        return phase_for(desired, r.ready);
+        let (phase, msg) = phase_for(desired, r.ready);
+        if r.deadline_exceeded && r.ready == 0 {
+            return (
+                phase,
+                format!("{msg}; rollout stuck (ProgressDeadlineExceeded)"),
+            );
+        }
+        return (phase, msg);
     }
-    let stuck = if r.deadline_exceeded {
-        "; rollout stuck (ProgressDeadlineExceeded)"
-    } else {
-        ""
-    };
     (
         "Updating",
         format!(
-            "{}/{desired} replicas ready; {}/{desired} on the current spec, rolling out{stuck}",
-            r.ready, r.updated
+            "{}/{desired} replicas ready; rollout of the current spec not complete: {}{}",
+            r.ready,
+            rollout_wait(desired, r),
+            if r.deadline_exceeded {
+                "; rollout stuck (ProgressDeadlineExceeded)"
+            } else {
+                ""
+            }
         ),
     )
+}
+
+/// What the rollout waits for, in the words and order of `kubectl rollout
+/// status`. Until 0.24.0 the message said "1/1 on the current spec" from
+/// `updatedReplicas`, which counts pods created on the current spec,
+/// started or not: next to "1/1 replicas ready" it read as if the new spec
+/// served. The Deployment does not report how many of its updated pods are
+/// ready, only how many are available, so the message says what it knows.
+pub fn rollout_wait(desired: i32, r: &Rollout) -> String {
+    if r.observed_generation < r.generation {
+        "the Deployment controller has not yet seen the new spec".to_string()
+    } else if r.updated < desired {
+        format!("{} of {desired} new replicas created", r.updated)
+    } else if r.replicas > r.updated {
+        // The Deployment cannot say whether its ready replicas are the old
+        // or the new ones; it can say that old ones are still there.
+        let old = r.replicas - r.updated;
+        let pods = if old == 1 { "replica" } else { "replicas" };
+        format!("{old} {pods} of the previous spec still running")
+    } else {
+        format!(
+            "{} of {} updated replicas available",
+            r.available, r.updated
+        )
+    }
+}
+
+pub const CONDITION_READY: &str = "Ready";
+pub const CONDITION_RECONCILING: &str = "Reconciling";
+pub const CONDITION_STALLED: &str = "Stalled";
+
+/// Conditions from the phase and the rollout (ADR-0035), following the
+/// kstatus convention: `Ready` is the one a client waits for;
+/// `Reconciling` and `Stalled` are "abnormal-true" (present and True only
+/// while something is in progress or stuck). All three are always written,
+/// so `kubectl wait --for=condition=Stalled=False` has something to read.
+/// `lastTransitionTime` moves only when a condition's status changes.
+pub fn conditions_for(
+    phase: &str,
+    message: &str,
+    r: &Rollout,
+    generation: Option<i64>,
+    previous: &[Condition],
+    now: &str,
+) -> Vec<Condition> {
+    let ready = phase == "Ready";
+    let ready_reason = match (phase, r.deadline_exceeded) {
+        ("Ready", _) => "Serving",
+        (_, true) => "RolloutStuck",
+        ("Updating", false) => "RollingOut",
+        ("Warming", false) => "Warming",
+        _ => "NoReplicaReady",
+    };
+    let (rec, rec_reason) = match (ready, r.deadline_exceeded) {
+        (true, _) => (false, "Serving"),
+        (false, true) => (false, "RolloutStuck"),
+        (false, false) => (true, ready_reason),
+    };
+    let stalled_reason = if r.deadline_exceeded {
+        "ProgressDeadlineExceeded"
+    } else {
+        "WithinProgressDeadline"
+    };
+    let tf = |b: bool| if b { "True" } else { "False" };
+    [
+        (
+            CONDITION_READY,
+            tf(ready),
+            ready_reason,
+            message.to_string(),
+        ),
+        (
+            CONDITION_RECONCILING,
+            tf(rec),
+            rec_reason,
+            if rec {
+                message.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            CONDITION_STALLED,
+            tf(r.deadline_exceeded),
+            stalled_reason,
+            if r.deadline_exceeded {
+                message.to_string()
+            } else {
+                String::new()
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(t, status, reason, message)| {
+        let last_transition_time = previous
+            .iter()
+            .find(|c| c.type_ == t && c.status == status)
+            .map(|c| c.last_transition_time.clone())
+            .unwrap_or_else(|| now.to_string());
+        Condition {
+            type_: t.to_string(),
+            status: status.to_string(),
+            reason: reason.to_string(),
+            message,
+            last_transition_time,
+            observed_generation: generation,
+        }
+    })
+    .collect()
 }
 
 /// Lifecycle phase derived from the owned Deployment's ready replicas.
@@ -502,8 +657,12 @@ mod tests {
         // spec serves, the one of the new spec stays in Init:Error.
         let (phase, msg) = status_for(1, &rollout(1, 2, 1, 1));
         assert_eq!(phase, "Updating");
+        assert!(msg.contains("1/1 replicas ready"), "{msg}");
+        // The 0.24.0 message said "1/1 on the current spec" here, which read
+        // as if the new spec served (bridge e2e, 2026-12-07).
+        assert!(!msg.contains("on the current spec,"), "{msg}");
         assert!(
-            msg.contains("1/1 replicas ready") && msg.contains("1/1 on the current spec"),
+            msg.contains("1 replica of the previous spec still running"),
             "{msg}"
         );
         let mut r = rollout(1, 2, 1, 1);
@@ -526,6 +685,7 @@ mod tests {
             observed_generation: Some(2),
             ready_replicas: Some(1),
             updated_replicas: Some(0),
+            conditions: vec![],
         };
         let v = serde_json::to_value(&st).unwrap();
         assert_eq!(v["observedGeneration"], 2);
@@ -576,6 +736,121 @@ mod tests {
         let (phase, _) = phase_for(2, 3);
         assert_eq!(phase, "Ready");
     }
+
+    fn cond<'a>(cs: &'a [Condition], t: &str) -> &'a Condition {
+        cs.iter().find(|c| c.type_ == t).expect(t)
+    }
+
+    #[test]
+    fn a_served_spec_is_ready_and_neither_reconciling_nor_stalled() {
+        let r = rollout(1, 1, 1, 1);
+        let (phase, msg) = status_for(1, &r);
+        let cs = conditions_for(phase, &msg, &r, Some(2), &[], "t0");
+        assert_eq!(cs.len(), 3);
+        let ready = cond(&cs, "Ready");
+        assert_eq!(
+            (ready.status.as_str(), ready.reason.as_str()),
+            ("True", "Serving")
+        );
+        assert_eq!(ready.observed_generation, Some(2));
+        assert_eq!(cond(&cs, "Reconciling").status, "False");
+        assert_eq!(cond(&cs, "Stalled").status, "False");
+    }
+
+    #[test]
+    fn a_rollout_in_progress_is_reconciling_and_not_ready() {
+        let r = rollout(1, 2, 1, 1);
+        let (phase, msg) = status_for(1, &r);
+        let cs = conditions_for(phase, &msg, &r, Some(3), &[], "t0");
+        let ready = cond(&cs, "Ready");
+        assert_eq!(
+            (ready.status.as_str(), ready.reason.as_str()),
+            ("False", "RollingOut")
+        );
+        assert_eq!(cond(&cs, "Reconciling").status, "True");
+        assert_eq!(cond(&cs, "Stalled").status, "False");
+    }
+
+    #[test]
+    fn a_stuck_rollout_is_stalled_and_not_ready() {
+        let mut r = rollout(1, 2, 1, 1);
+        r.deadline_exceeded = true;
+        let (phase, msg) = status_for(1, &r);
+        assert_eq!(phase, "Updating");
+        let cs = conditions_for(phase, &msg, &r, Some(3), &[], "t0");
+        let ready = cond(&cs, "Ready");
+        assert_eq!(
+            (ready.status.as_str(), ready.reason.as_str()),
+            ("False", "RolloutStuck")
+        );
+        assert_eq!(cond(&cs, "Reconciling").status, "False");
+        let st = cond(&cs, "Stalled");
+        assert_eq!(
+            (st.status.as_str(), st.reason.as_str()),
+            ("True", "ProgressDeadlineExceeded")
+        );
+        assert!(st.message.contains("rollout stuck"), "{}", st.message);
+    }
+
+    #[test]
+    fn a_first_spec_that_never_starts_is_stalled_too() {
+        let mut r = rollout(1, 1, 0, 0);
+        r.deadline_exceeded = true;
+        let (phase, msg) = status_for(1, &r);
+        assert_eq!(phase, "Pending");
+        assert!(msg.contains("ProgressDeadlineExceeded"), "{msg}");
+        let cs = conditions_for(phase, &msg, &r, Some(1), &[], "t0");
+        assert_eq!(cond(&cs, "Ready").reason, "RolloutStuck");
+        assert_eq!(cond(&cs, "Stalled").status, "True");
+    }
+
+    #[test]
+    fn last_transition_time_moves_only_when_the_status_changes() {
+        let r = rollout(1, 2, 1, 1);
+        let (phase, msg) = status_for(1, &r);
+        let first = conditions_for(phase, &msg, &r, Some(3), &[], "t0");
+        let again = conditions_for(phase, &msg, &r, Some(3), &first, "t1");
+        assert!(again.iter().all(|c| c.last_transition_time == "t0"));
+        let done = rollout(1, 1, 1, 1);
+        let (phase, msg) = status_for(1, &done);
+        let served = conditions_for(phase, &msg, &done, Some(3), &again, "t2");
+        assert_eq!(cond(&served, "Ready").last_transition_time, "t2");
+        assert_eq!(cond(&served, "Reconciling").last_transition_time, "t2");
+        // Stalled stayed False: its time does not move.
+        assert_eq!(cond(&served, "Stalled").last_transition_time, "t0");
+    }
+
+    #[test]
+    fn conditions_serialize_like_metav1_condition() {
+        let r = rollout(1, 1, 1, 1);
+        let cs = conditions_for("Ready", "m", &r, Some(2), &[], "2026-12-12T00:00:00Z");
+        let v = serde_json::to_value(&cs[0]).unwrap();
+        for k in [
+            "type",
+            "status",
+            "reason",
+            "message",
+            "lastTransitionTime",
+            "observedGeneration",
+        ] {
+            assert!(v.get(k).is_some(), "{k} missing in {v}");
+        }
+    }
+
+    #[test]
+    fn the_rollout_message_follows_kubectl_rollout_status() {
+        let mut r = rollout(1, 1, 1, 1);
+        r.generation = 3;
+        assert!(rollout_wait(1, &r).contains("not yet seen"));
+        assert_eq!(
+            rollout_wait(3, &rollout(1, 3, 2, 2)),
+            "1 of 3 new replicas created"
+        );
+        assert_eq!(
+            rollout_wait(2, &rollout(2, 2, 1, 1)),
+            "1 of 2 updated replicas available"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -623,4 +898,3 @@ mod spec_contract_tests {
         }
     }
 }
-pub mod provision;
