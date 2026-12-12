@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- The CPU example (`deploy/examples/qwen-0-5b-cpu.yaml`, the quickstart's) serves on vLLM CPU v0.35.0 (2026-12-08). The v0.34.0 image carries two fixable CRITICAL CVEs in `linux-libc-dev` (kernel headers, CVE-2026-89652 and CVE-2026-98805); v0.35.0 has none and 9 fixable HIGH against 84 (trivy, 2026-12-12).
+- Compatibility matrix: vLLM CPU v0.33.0-v0.35.0 (the current release and the two before it).
+### Fixed
+- The chart's install notes wait with `kubectl wait --for=condition=Ready`, as the quickstart does since 0.25.0, instead of on the phase.
 
 ## [0.25.0] — 2026-12-12
 ### Added
