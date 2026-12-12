@@ -37,8 +37,8 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    metrics::Metrics, status_for, CpuPolicy, ModelSignature, Rollout, VllmService, VllmServiceSpec,
-    VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
+    conditions_for, metrics::Metrics, status_for, CpuPolicy, ModelSignature, Rollout, VllmService,
+    VllmServiceSpec, VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -681,6 +681,8 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         },
         strategy: Some(strategy),
         template,
+        // ADR-0035: unset keeps the Deployment default (600 s).
+        progress_deadline_seconds: svc.spec.progress_deadline_seconds,
         ..Default::default()
     };
 
@@ -895,6 +897,22 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
     };
     let ready_replicas = rollout.ready;
     let (phase, message) = status_for(desired_replicas, &rollout);
+    // ADR-0035: standard conditions next to the phase; a condition keeps its
+    // lastTransitionTime while its status does not change.
+    let previous = svc
+        .status
+        .as_ref()
+        .map(|s| s.conditions.clone())
+        .unwrap_or_default();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let conditions = conditions_for(
+        phase,
+        &message,
+        &rollout,
+        svc.metadata.generation,
+        &previous,
+        &now,
+    );
 
     // 3. Write status on the /status subresource (does not retrigger the
     //    spec watcher, so no reconcile loop).
@@ -906,6 +924,7 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
             observed_generation: svc.metadata.generation,
             ready_replicas: Some(rollout.ready),
             updated_replicas: Some(rollout.updated),
+            conditions,
         }
     });
     services

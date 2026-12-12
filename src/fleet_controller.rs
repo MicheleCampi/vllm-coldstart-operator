@@ -267,6 +267,8 @@ fn build_owned_vllm_service(
         env: Vec::new(),
         // Pinned to a node by node_name: a zone constraint would not apply.
         zone_spread: vllm_coldstart_operator::ZoneSpread::Disabled,
+        // ADR-0035: fleet children keep the Deployment default (600 s).
+        progress_deadline_seconds: None,
     };
 
     let mut labels = BTreeMap::new();
