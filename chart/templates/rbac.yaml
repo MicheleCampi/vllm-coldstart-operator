@@ -31,6 +31,12 @@ rules:
 - apiGroups: ["networking.k8s.io"]
   resources: ["networkpolicies"]
   verbs: ["get", "list", "watch", "create", "patch"]
+# ADR-0037: server-side apply the DRA claim template of a VllmService that
+# names a DeviceClass. No delete: templates go with their VllmService
+# (owner reference), and the claims themselves are the control plane's.
+- apiGroups: ["resource.k8s.io"]
+  resources: ["resourceclaimtemplates"]
+  verbs: ["get", "create", "patch"]
 # Fleet controller: watches FleetService across namespaces (Api::all) and
 # writes phase/placements back on /status.
 - apiGroups: ["inference.michelecampi.dev"]

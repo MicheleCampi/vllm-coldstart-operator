@@ -7,7 +7,8 @@ use k8s_openapi::api::apps::v1::{
     Deployment, DeploymentSpec, DeploymentStrategy, RollingUpdateDeployment,
 };
 use k8s_openapi::api::core::v1::{
-    Capabilities, PodSecurityContext, SeccompProfile, SecurityContext,
+    Capabilities, Pod, PodResourceClaim, PodSecurityContext, ResourceClaim as ContainerClaim,
+    SeccompProfile, SecurityContext,
 };
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction,
@@ -20,12 +21,16 @@ use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort,
     NetworkPolicySpec,
 };
+use k8s_openapi::api::resource::v1::{
+    DeviceClaim, DeviceRequest, ExactDeviceRequest, ResourceClaimSpec, ResourceClaimTemplate,
+    ResourceClaimTemplateSpec,
+};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::{
-    api::{Api, ObjectMeta, Patch, PatchParams},
+    api::{Api, ListParams, ObjectMeta, Patch, PatchParams},
     runtime::{
         controller::{Action, Controller},
         watcher,
@@ -39,9 +44,10 @@ use tracing::{info, warn};
 use vllm_coldstart_operator::fleet_types::FLEET_LABEL;
 use vllm_coldstart_operator::reconcile_timeout::{bounded, RECONCILE_TIMEOUT};
 use vllm_coldstart_operator::{
-    conditions_for, metrics::Metrics, status_for, with_replica_failure, CpuPolicy, ModelSignature,
-    Rollout, VllmService, VllmServiceSpec, VllmServiceStatus, WarmupRequest, WarmupStrategy,
-    ZoneSpread, NON_ROOT_ENV, NON_ROOT_HOME, RESERVED_ENV,
+    conditions_for, device_count, metrics::Metrics, status_for, with_replica_failure,
+    with_unschedulable, CpuPolicy, ModelSignature, Rollout, VllmService, VllmServiceSpec,
+    VllmServiceStatus, WarmupRequest, WarmupStrategy, ZoneSpread, DEVICE_CLAIM, NON_ROOT_ENV,
+    NON_ROOT_HOME, RESERVED_ENV,
 };
 
 mod fleet_controller;
@@ -314,8 +320,92 @@ fn home_mount() -> VolumeMount {
     }
 }
 
+/// ADR-0037: the scheduler's message on a pod it could not place.
+fn unschedulable_reason(pod: &Pod) -> Option<String> {
+    pod.status
+        .as_ref()?
+        .conditions
+        .iter()
+        .flatten()
+        .find_map(|c| {
+            (c.type_ == "PodScheduled"
+                && c.status == "False"
+                && c.reason.as_deref() == Some("Unschedulable"))
+            .then(|| c.message.clone())
+            .flatten()
+        })
+}
+
 fn is_serving(spec: &VllmServiceSpec) -> bool {
     spec.gpu > 0 || (spec.cpu.is_some() && spec.memory.is_some())
+}
+
+/// ADR-0037: the ResourceClaimTemplate a serving pod claims its devices
+/// from, when the spec names a DeviceClass. The inert placeholder holds no
+/// device.
+fn device_claim(svc: &VllmService) -> Option<String> {
+    if !is_serving(&svc.spec) {
+        return None;
+    }
+    // A template's spec is immutable: its name carries a digest of what it
+    // asks for, so a new class or count is a new template and a rolling
+    // update, never a rejected patch. The old template stays until the
+    // VllmService is deleted (owner reference); a ReplicaSet of the
+    // previous spec can still create its pods.
+    let class = svc.spec.device_class_name.as_deref()?;
+    let digest = fnv1a32(format!("{class}/{}", device_count(svc.spec.gpu)).as_bytes());
+    Some(format!("{}-{DEVICE_CLAIM}-{digest:08x}", svc.name_any()))
+}
+
+/// FNV-1a, 32 bits: stable across Rust releases, unlike std's hasher, so a
+/// toolchain upgrade never renames a claim template and rolls every model.
+fn fnv1a32(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// ADR-0037: the owned ResourceClaimTemplate behind `device_claim`: one
+/// request of `device_count` devices of the spec's DeviceClass. Each pod of
+/// the Deployment gets its own ResourceClaim from it, released with the pod.
+fn build_claim_template(svc: &VllmService) -> Result<Option<ResourceClaimTemplate>, Error> {
+    let (Some(name), Some(class)) = (device_claim(svc), svc.spec.device_class_name.clone()) else {
+        return Ok(None);
+    };
+    let ns = svc.namespace().ok_or(Error::MissingNamespace)?;
+    let mut labels = BTreeMap::new();
+    labels.insert("app".to_string(), svc.name_any());
+    labels.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        MANAGER.to_string(),
+    );
+    Ok(Some(ResourceClaimTemplate {
+        metadata: ObjectMeta {
+            name: Some(name),
+            namespace: Some(ns),
+            labels: Some(labels),
+            owner_references: Some(vec![svc.controller_owner_ref(&()).unwrap()]),
+            ..Default::default()
+        },
+        spec: ResourceClaimTemplateSpec {
+            metadata: None,
+            spec: ResourceClaimSpec {
+                devices: Some(DeviceClaim {
+                    requests: Some(vec![DeviceRequest {
+                        name: DEVICE_CLAIM.to_string(),
+                        exactly: Some(ExactDeviceRequest {
+                            device_class_name: class,
+                            allocation_mode: Some("ExactCount".to_string()),
+                            count: Some(device_count(svc.spec.gpu)),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+            },
+        },
+    }))
 }
 
 fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
@@ -364,7 +454,9 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         let mut requests = BTreeMap::new();
         let mut limits = BTreeMap::new();
         if serving {
-            if gpu {
+            // ADR-0037: with a DeviceClass the devices come from the pod's
+            // DRA claim (below), not from the device-plugin limit.
+            if gpu && svc.spec.device_class_name.is_none() {
                 limits.insert(
                     "nvidia.com/gpu".to_string(),
                     Quantity(svc.spec.gpu.to_string()),
@@ -387,7 +479,12 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         Some(ResourceRequirements {
             requests: (!requests.is_empty()).then_some(requests),
             limits: (!limits.is_empty()).then_some(limits),
-            ..Default::default()
+            claims: device_claim(svc).map(|_| {
+                vec![ContainerClaim {
+                    name: DEVICE_CLAIM.to_string(),
+                    request: None,
+                }]
+            }),
         })
     };
 
@@ -626,6 +723,9 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         if let Some(l) = r.limits.as_mut() {
             l.remove("nvidia.com/gpu");
         }
+        // ADR-0037: the device stays with the server; the init containers
+        // only verify and copy weights.
+        r.claims = None;
         if r.limits.as_ref().is_some_and(|l| l.is_empty()) {
             r.limits = None;
         }
@@ -725,6 +825,13 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
             topology_spread_constraints,
             volumes,
             security_context: pod_security_context,
+            resource_claims: device_claim(svc).map(|t| {
+                vec![PodResourceClaim {
+                    name: DEVICE_CLAIM.to_string(),
+                    resource_claim_template_name: Some(t),
+                    ..Default::default()
+                }]
+            }),
             termination_grace_period_seconds: Some(if serving {
                 TERMINATION_GRACE_SECONDS
             } else {
@@ -917,10 +1024,21 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
         name, ns, svc.spec.model, svc.spec.replicas, svc.spec.warmup_strategy
     );
 
+    let pp = PatchParams::apply(MANAGER).force();
+
+    // 0. ADR-0037: the DRA claim template first, so the Deployment's pods
+    //    never reference a template that does not exist yet.
+    if let Some(template) = build_claim_template(&svc)? {
+        let templates: Api<ResourceClaimTemplate> = Api::namespaced(ctx.client.clone(), &ns);
+        let tname = template.name_any();
+        templates
+            .patch(&tname, &pp, &Patch::Apply(&template))
+            .await?;
+    }
+
     // 1. Apply the owned Deployment (idempotent server-side apply).
     let deployments: Api<Deployment> = Api::namespaced(ctx.client.clone(), &ns);
     let desired = build_deployment(&svc)?;
-    let pp = PatchParams::apply(MANAGER).force();
     let applied = deployments
         .patch(&name, &pp, &Patch::Apply(&desired))
         .await?;
@@ -983,6 +1101,20 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
     let ready_replicas = rollout.ready;
     let (phase, message) = status_for(desired_replicas, &rollout);
     let message = with_replica_failure(message, replica_failure.as_deref());
+    // ADR-0037: while replicas are missing, the scheduler's reason for a pod
+    // it cannot place (a DRA claim with no usable device, no node fit).
+    let unschedulable = if rollout.ready < desired_replicas {
+        let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &ns);
+        let lp = ListParams::default().labels(&format!("app={name}"));
+        pods.list(&lp)
+            .await?
+            .items
+            .iter()
+            .find_map(unschedulable_reason)
+    } else {
+        None
+    };
+    let message = with_unschedulable(message, unschedulable.as_deref());
     // ADR-0035: standard conditions next to the phase; a condition keeps its
     // lastTransitionTime while its status does not change.
     let previous = svc
@@ -2245,5 +2377,146 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
             json!("https://token.actions.githubusercontent.com")
         );
         assert_eq!(ms["properties"]["issuer"]["pattern"], json!("^https://"));
+    }
+
+    // ADR-0037: devices through a DRA claim instead of the device plugin.
+    fn template_of(svc: &VllmService) -> ResourceClaimTemplate {
+        build_claim_template(svc)
+            .unwrap()
+            .expect("a claim template")
+    }
+
+    fn exact(t: &ResourceClaimTemplate) -> ExactDeviceRequest {
+        let reqs = t.spec.spec.devices.clone().unwrap().requests.unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, DEVICE_CLAIM);
+        reqs[0].exactly.clone().unwrap()
+    }
+
+    #[test]
+    fn device_class_replaces_the_gpu_limit_with_a_claim() {
+        let svc = svc_with(json!({"model": "m", "gpu": 2, "cpu": "4", "memory": "24Gi",
+            "deviceClassName": "gpu.nvidia.com"}));
+        let pod = pod_of(&svc);
+        let c = &pod.containers[0];
+        let r = c.resources.as_ref().unwrap();
+        assert_eq!(qty(&r.limits, "nvidia.com/gpu"), None);
+        let claims = r.claims.as_ref().expect("container claims the device");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].name, DEVICE_CLAIM);
+        let pod_claims = pod.resource_claims.as_ref().expect("pod claims");
+        let t = template_of(&svc);
+        assert_eq!(pod_claims[0].name, DEVICE_CLAIM);
+        assert_eq!(pod_claims[0].resource_claim_template_name, t.metadata.name);
+        let e = exact(&t);
+        assert_eq!(e.device_class_name, "gpu.nvidia.com");
+        assert_eq!(e.allocation_mode.as_deref(), Some("ExactCount"));
+        assert_eq!(e.count, Some(2));
+        // Owned by the VllmService, in its namespace.
+        assert_eq!(t.metadata.namespace.as_deref(), Some("default"));
+        let owner = &t.metadata.owner_references.as_ref().unwrap()[0];
+        assert_eq!(owner.kind, "VllmService");
+        assert_eq!(owner.controller, Some(true));
+        // A GPU pod keeps the driver path: DRA changes how the device is
+        // allocated, not how the engine finds the driver.
+        assert_eq!(env_of(c, "LD_LIBRARY_PATH"), ["/usr/local/nvidia/lib64"]);
+    }
+
+    #[test]
+    fn a_cpu_server_with_a_device_class_holds_one_device() {
+        let svc = svc_with(json!({"model": "m", "gpu": 0, "cpu": "1", "memory": "6Gi",
+            "deviceClassName": "gpu.example.com"}));
+        assert_eq!(exact(&template_of(&svc)).count, Some(1));
+        let pod = pod_of(&svc);
+        assert!(pod.resource_claims.is_some());
+        assert!(env_of(&pod.containers[0], "LD_LIBRARY_PATH").is_empty());
+    }
+
+    #[test]
+    fn the_placeholder_holds_no_device() {
+        let svc = svc_with(json!({"model": "m", "gpu": 0, "deviceClassName": "gpu.example.com"}));
+        assert!(build_claim_template(&svc).unwrap().is_none());
+        let pod = pod_of(&svc);
+        assert!(pod.resource_claims.is_none());
+        assert!(pod.containers[0]
+            .resources
+            .as_ref()
+            .unwrap()
+            .claims
+            .is_none());
+    }
+
+    #[test]
+    fn without_a_device_class_nothing_changes() {
+        let svc = svc_with(json!({"model": "m", "gpu": 1, "cpu": "4", "memory": "24Gi"}));
+        assert!(build_claim_template(&svc).unwrap().is_none());
+        let pod = pod_of(&svc);
+        assert!(pod.resource_claims.is_none());
+        let r = pod.containers[0].resources.as_ref().unwrap();
+        assert_eq!(qty(&r.limits, "nvidia.com/gpu").as_deref(), Some("1"));
+        assert!(r.claims.is_none());
+    }
+
+    #[test]
+    fn the_signed_model_init_containers_do_not_hold_the_device() {
+        let pod = pod_of(&signed_svc(json!({"deviceClassName": "gpu.example.com"})));
+        let inits = pod.init_containers.as_ref().expect("init containers");
+        assert!(!inits.is_empty());
+        for c in inits {
+            assert!(
+                c.resources.as_ref().is_none_or(|r| r.claims.is_none()),
+                "{}",
+                c.name
+            );
+        }
+        assert!(pod.containers[0]
+            .resources
+            .as_ref()
+            .unwrap()
+            .claims
+            .is_some());
+    }
+
+    #[test]
+    fn the_claim_template_is_renamed_when_what_it_asks_for_changes() {
+        let name = |spec: serde_json::Value| template_of(&svc_with(spec)).metadata.name.unwrap();
+        let base = json!({"model": "m", "gpu": 1, "deviceClassName": "gpu.nvidia.com"});
+        let a = name(base.clone());
+        assert!(a.starts_with("r-devices-"), "{a}");
+        assert_eq!(a.len(), "r-devices-".len() + 8);
+        // Same request, same name: a reconcile never churns the template.
+        assert_eq!(a, name(base.clone()));
+        // A field the template does not carry leaves the name alone.
+        let mut other = base.clone();
+        other["replicas"] = json!(3);
+        assert_eq!(a, name(other));
+        let mut count = base.clone();
+        count["gpu"] = json!(2);
+        assert_ne!(a, name(count));
+        let mut class = base;
+        class["deviceClassName"] = json!("gpu.example.com");
+        assert_ne!(a, name(class));
+        // FNV-1a pinned: a toolchain upgrade cannot rename templates.
+        assert_eq!(fnv1a32(b"gpu.nvidia.com/1"), fnv1a32(b"gpu.nvidia.com/1"));
+        assert_eq!(fnv1a32(b""), 0x811c_9dc5);
+        assert_eq!(fnv1a32(b"a"), 0xe40c_292c);
+    }
+
+    #[test]
+    fn the_scheduler_reason_is_read_only_from_an_unschedulable_pod() {
+        let pod = |status: &str, reason: &str| -> Pod {
+            serde_json::from_value(json!({"metadata": {"name": "p"}, "status": {"conditions": [
+                {"type": "PodScheduled", "status": status, "reason": reason,
+                 "message": "0/1 nodes are available: 1 cannot allocate all claims."}]}}))
+            .unwrap()
+        };
+        assert_eq!(
+            unschedulable_reason(&pod("False", "Unschedulable")).as_deref(),
+            Some("0/1 nodes are available: 1 cannot allocate all claims.")
+        );
+        assert_eq!(unschedulable_reason(&pod("True", "")), None);
+        assert_eq!(unschedulable_reason(&pod("False", "SchedulingGated")), None);
+        let no_status: Pod = serde_json::from_value(json!({"metadata": {"name": "p"}})).unwrap();
+        assert_eq!(unschedulable_reason(&no_status), None);
     }
 }

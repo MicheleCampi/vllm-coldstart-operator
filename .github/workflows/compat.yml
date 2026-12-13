@@ -36,7 +36,7 @@ env:
   KIND_VERSION: v0.33.0
   KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
   # The previous release, for the upgrade job.
-  PREV_TAG: v0.25.0
+  PREV_TAG: v0.26.0
   MODEL: Qwen/Qwen2.5-0.5B-Instruct
   MODEL_REVISION: 7ae557604adf67be50417f59c2c2f167def9a775
 
@@ -332,6 +332,101 @@ jobs:
         with:
           name: pod-security
           path: pod-security-result.json
+          if-no-files-found: ignore
+
+  dra:
+    # ADR-0037: devices through a DRA claim, a device fault injected as a
+    # DeviceTaintRule and the recovery; protocol in
+    # hack/distribution/dra-check.sh (H1-H4). The Kubernetes DRA example
+    # driver advertises two simulated GPUs; vLLM serves on CPU and holds one.
+    name: DRA claim, device fault and recovery, vLLM CPU v0.35.0 on kubernetes 1.37
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VLLM_CPU_IMAGE: docker.io/vllm/vllm-openai-cpu:v0.35.0-x86_64@sha256:5af55dea0e78377c16e1c54d328e6a39134d62ea6c88374fd6bebe2918977a35
+      # kubernetes-sigs/dra-example-driver v0.5.0 (2026-09-16): the chart
+      # from the tagged commit, the image by tag and digest.
+      DRA_DRIVER_COMMIT: 93ff610f3c3bfd603c592d1c281a236c1463edb9
+      DRA_DRIVER_IMAGE: registry.k8s.io/dra-example-driver/dra-example-driver:v0.5.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: dist
+      - name: Install kind and Helm (SHA-256 pinned)
+        run: |
+          bash hack/distribution/install-tools.sh kind "$KIND_VERSION" "$KIND_SHA256"
+          bash hack/distribution/install-tools.sh helm v4.3.2 d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      - name: Pull the vLLM CPU image from the project's mirror (as the vllm job)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          digest=${VLLM_CPU_IMAGE##*@}
+          repo=${VLLM_CPU_IMAGE%@*}
+          src=${repo%:*}@$digest
+          mirror=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/vllm-cpu-mirror
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! docker pull -q "$mirror@$digest"; then
+            for i in 1 2 3; do
+              skopeo copy --all --preserve-digests --dest-creds "$GITHUB_ACTOR:$GH_TOKEN" \
+                "docker://$src" "docker://$mirror:${repo##*:}" && break
+              echo "mirror copy attempt $i failed, retrying in $((60 * i)) s"
+              sleep $((60 * i))
+            done
+            docker pull -q "$mirror@$digest"
+          fi
+          docker tag "$mirror@$digest" vllm-cpu-ci:v0.35.0
+      - name: kind 1.37 cluster, the DRA example driver with two GPUs, the operator from the chart
+        run: |
+          kind create cluster --name dra --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 --wait 120s
+          docker load -i dist/operator.tar > /dev/null
+          kind load docker-image "$(cat dist/operator-image.txt)" --name dra
+          kind load docker-image vllm-cpu-ci:v0.35.0 --name dra
+          git init -q dra-example-driver
+          git -C dra-example-driver fetch -q --depth 1 https://github.com/kubernetes-sigs/dra-example-driver "$DRA_DRIVER_COMMIT"
+          git -C dra-example-driver checkout -q FETCH_HEAD
+          helm install dra-example-driver dra-example-driver/deployments/helm/dra-example-driver \
+            --namespace dra-example-driver --create-namespace \
+            --set image.repository="${DRA_DRIVER_IMAGE%:*}" --set image.tag="${DRA_DRIVER_IMAGE##*:}" \
+            --set kubeletPlugin.numDevices=2 --wait --timeout 5m
+          kubectl get pods -n dra-example-driver -o jsonpath='{range .items[*]}{.status.containerStatuses[*].imageID}{"\n"}{end}' | sort -u | sed 's/^/driver image: /'
+          for i in $(seq 1 30); do
+            n=$(kubectl get resourceslices -o jsonpath='{range .items[?(@.spec.driver=="gpu.example.com")]}{.spec.devices[*].name}{" "}{end}' | wc -w)
+            echo "resourceslice devices: $n"; [ "$n" -ge 2 ] && break; sleep 5
+          done
+          kubectl get deviceclass gpu.example.com
+          helm install vcso "$(ls dist/vllm-coldstart-operator-*.tgz)" --namespace vllm-system --create-namespace --wait --timeout 5m
+      - name: H1 claim, H2 fault and recovery, H3 no healthy device, H4 repair
+        env:
+          IMAGE: vllm-cpu-ci:v0.35.0
+          VLLM_VERSION: v0.35.0
+        run: bash hack/distribution/dra-check.sh
+      - name: State on failure
+        if: failure()
+        timeout-minutes: 3
+        run: |
+          k="kubectl --request-timeout=20s"
+          $k get vllmservice,deployment,replicaset,pods,resourceclaims,resourceclaimtemplates -A -o wide || true
+          $k get devicetaintrules,resourceslices -o yaml || true
+          $k get events -n dra || true
+          $k describe pods -n dra || true
+          $k logs -n dra -l app=dra --all-containers --tail=150 || true
+          $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=100 || true
+          $k logs -n dra-example-driver --all-containers -l app.kubernetes.io/name=dra-example-driver --tail=100 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dra
+          path: |
+            dra-result.json
+            dra-probe.jsonl
           if-no-files-found: ignore
 
   report:

@@ -100,6 +100,21 @@ spec:
                 - Shared
                 - Exclusive
                 type: string
+              deviceClassName:
+                description: |-
+                  Request the replica's devices through Dynamic Resource Allocation
+                  (ADR-0037): the operator owns a ResourceClaimTemplate of this
+                  DeviceClass (`gpu.nvidia.com` for the NVIDIA DRA driver) asking for
+                  `gpu` devices, or one when `gpu` is 0, and the serving container
+                  consumes the claim instead of the `nvidia.com/gpu` device-plugin
+                  limit. Each pod gets its own claim, so a device the cluster taints
+                  as faulty (DeviceTaintRule, NoExecute) evicts only the pods using it
+                  and their replacements are allocated a healthy device. Unset (the
+                  default): the device-plugin limit, as before.
+                maxLength: 253
+                minLength: 1
+                nullable: true
+                type: string
               env:
                 description: |-
                   Extra environment variables for a serving replica, plain values only
