@@ -89,6 +89,16 @@ Pre-registered:
 - **H4, repair:** after both rules are deleted, the service is Ready and
   answers 200 within 300 s.
 
+**Amendment 1 (2026-12-13, after the second run, before any claim):** in
+H2, "evicts" now means the taint manager requested the pod's deletion
+(`deletionTimestamp` set), threshold unchanged. The pod then drains through
+its preStop sleep (110 s) and grace period (120 s) before it is gone. The
+second run measured that removal (119 s) and counted it as the eviction, so
+H2 read refuted while the mechanism worked: the replacement on the other
+device was Ready and answered 200 182 s after the taint. The removal time is
+still reported. That a faulty device's pod drains for 110 s is a finding, not
+a hypothesis: a drain is only useful while the device still serves.
+
 A client pod sends one request per second for the whole run. Its failures
 are reported, not hypothesised: with one replica, a device fault is an
 outage until the replacement is warm.

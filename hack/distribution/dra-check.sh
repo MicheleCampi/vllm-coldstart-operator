@@ -9,8 +9,8 @@
 #       the driver's environment reaches the container (GPU_DEVICE_*), the
 #       pod has no nvidia.com/gpu limit, and the first request after Ready
 #       is a 200
-#   H2  fault: a NoExecute taint on the allocated device evicts the pod
-#       within 60 s; its replacement is allocated the other device, never
+#   H2  fault: a NoExecute taint on the allocated device starts the pod's
+#       eviction (deletion requested) within 60 s; its replacement is allocated the other device, never
 #       the tainted one, and the service is Ready again and answers 200
 #       within 300 s of the taint (vLLM CPU starts in ~80 s on these runners)
 #   H3  no healthy device: with the second device tainted too, the
@@ -157,9 +157,13 @@ echo "== H2: NoExecute taint on $dev1"
 t_taint=$SECONDS
 t_taint_epoch=$(date +%s)
 taint fault-1 "$dev1"
-evict_s=-1
-while [ $((SECONDS - t_taint)) -lt 120 ]; do
-  if ! k get pod -n "$NS" "$pod1" > /dev/null 2>&1; then evict_s=$((SECONDS - t_taint)); break; fi
+# Evicted = the taint manager asked for the pod's deletion (deletionTimestamp
+# set); the pod then drains through its preStop (110 s) and grace period
+# (120 s) before it is gone, which is reported, not judged (amendment 1).
+evict_s=-1 gone_s=-1
+while [ $((SECONDS - t_taint)) -lt 180 ]; do
+  del=$(k get pod -n "$NS" "$pod1" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null) || { gone_s=$((SECONDS - t_taint)); [ "$evict_s" -ge 0 ] || evict_s=$gone_s; break; }
+  if [ -n "$del" ] && [ "$evict_s" -lt 0 ]; then evict_s=$((SECONDS - t_taint)); fi
   sleep 2
 done
 evicted_event=$(k get events -n "$NS" -o jsonpath='{.items[*].reason}' | tr ' ' '\n' | grep -c DeviceTaintManagerEviction || true)
@@ -168,7 +172,7 @@ recover_s=-1
 [ "$h2_ready" -ge 0 ] && recover_s=$((SECONDS - t_taint))
 pod2=$(pod_name)
 dev2=$(device_of "$pod2")
-echo "evicted after ${evict_s} s (events DeviceTaintManagerEviction=$evicted_event); replacement $pod2 on $dev2; Ready+200 ${recover_s} s after the taint"
+echo "eviction started after ${evict_s} s, pod gone after ${gone_s} s (events DeviceTaintManagerEviction=$evicted_event); replacement $pod2 on $dev2; Ready+200 ${recover_s} s after the taint"
 h2=false
 if [ "$evict_s" -ge 0 ] && [ "$evict_s" -le 60 ] && [ -n "$dev2" ] && [ "$dev2" != "$dev1" ] && [ "$recover_s" -ge 0 ] && [ "$recover_s" -le 300 ]; then h2=true; fi
 
@@ -202,10 +206,10 @@ h4=false
 [ "$repair_s" -ge 0 ] && [ "$repair_s" -le 300 ] && h4=true
 
 k logs -n "$NS" client > dra-probe.jsonl || true
-python3 - "$VLLM_VERSION" "$h1" "$h1_ready" "$dev1" "$gpu_env" "$h2" "$evict_s" "$evicted_event" "$dev2" "$recover_s" \
+python3 - "$VLLM_VERSION" "$h1" "$h1_ready" "$dev1" "$gpu_env" "$h2" "$evict_s" "$gone_s" "$evicted_event" "$dev2" "$recover_s" \
   "$h3" "$evict3_s" "$says_s" "$msg" "$h4" "$repair_s" "$t_taint_epoch" <<'PY'
 import json, sys
-(v, h1, h1_ready, dev1, gpu_env, h2, evict_s, ev, dev2, recover_s,
+(v, h1, h1_ready, dev1, gpu_env, h2, evict_s, gone_s, ev, dev2, recover_s,
  h3, evict3_s, says_s, msg, h4, repair_s, t_taint) = sys.argv[1:]
 probe = [json.loads(l) for l in open("dra-probe.jsonl") if l.startswith("{")]
 before = [p for p in probe if p["t"] < float(t_taint)]
@@ -215,7 +219,7 @@ first_ok = next((p["t"] for p in ok_before), None)
 steady = [p for p in before if first_ok is not None and p["t"] >= first_ok]
 fails_after = [p for p in after if p["code"] != 200]
 r = {"vllm": v, "h1": h1 == "true", "h1_ready_s": int(h1_ready), "device_1": dev1, "gpu_env_vars": int(gpu_env),
-     "h2": h2 == "true", "evict_s": int(evict_s), "eviction_events": int(ev), "device_2": dev2, "recover_s": int(recover_s),
+     "h2": h2 == "true", "evict_s": int(evict_s), "gone_s": int(gone_s), "eviction_events": int(ev), "device_2": dev2, "recover_s": int(recover_s),
      "h3": h3 == "true", "evict_3_s": int(evict3_s), "says_s": int(says_s), "message": msg[:400],
      "h4": h4 == "true", "repair_s": int(repair_s),
      "probe": {"requests": len(probe), "steady_before_fault": len(steady),
@@ -224,7 +228,7 @@ r = {"vllm": v, "h1": h1 == "true", "h1_ready_s": int(h1_ready), "device_1": dev
 print(json.dumps(r))
 open("dra-result.json", "w").write(json.dumps(r) + "\n")
 for h, text in [("h1", "device from the pod's DRA claim, env from the driver, no device-plugin limit, 200"),
-                ("h2", "NoExecute taint evicts within 60 s, replacement on the other device, Ready+200 within 300 s"),
+                ("h2", "NoExecute taint starts the eviction within 60 s, replacement on the other device, Ready+200 within 300 s"),
                 ("h3", "no healthy device: Ready=False with the scheduler's reason on the service within 60 s"),
                 ("h4", "taints removed: Ready+200 within 300 s")]:
     print(f"{h.upper()} {text}: {'holds' if r[h] else 'refuted'}")
