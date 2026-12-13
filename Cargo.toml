@@ -10,9 +10,10 @@ repository = "https://github.com/MicheleCampi/vllm-coldstart-operator"
 [dependencies]
 kube = { version = "5", features = ["runtime", "derive", "client"] }
 k8s-openapi = { version = "0.29", features = ["v1_36"] }
-# k8s-openapi re-exported chrono up to 0.26; 0.27+ uses jiff for its own
-# types, so the RFC 3339 arithmetic here names chrono directly.
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# k8s-openapi 0.27+ uses jiff for its own time types; the RFC 3339
+# arithmetic here uses the same crate (chrono is flagged unmaintained,
+# RUSTSEC-2026-0543).
+jiff = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,12 +23,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
 anyhow = "1.0.102"
-serde_yaml = "0.9.34"
+serde_norway = "0.9"
 prometheus-client = "0.24"
 axum = "0.8"
 reqwest = { version = "0.13.3", default-features = false, features = ["rustls"] }
 async-trait = "0.1.91"
-rustls = { version = "0.23.42", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs"] }
 nvml-wrapper = { version = "0.12", optional = true }
 
 [dev-dependencies]

@@ -990,7 +990,9 @@ async fn reconcile_inner(svc: Arc<VllmService>, ctx: Arc<Context>) -> Result<Act
         .as_ref()
         .map(|s| s.conditions.clone())
         .unwrap_or_default();
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
     let conditions = conditions_for(
         phase,
         &message,
@@ -1075,9 +1077,11 @@ async fn main() -> anyhow::Result<()> {
     // Two rustls crypto providers reach the tree (kube pulls ring,
     // reqwest's feature graph pulls aws-lc-rs): auto-detection refuses to
     // pick one at runtime, so install explicitly before any TLS init.
-    rustls::crypto::ring::default_provider()
+    // aws-lc-rs: rustls 0.23.46 deprecates the ring provider because it
+    // has no post-quantum key exchange; aws-lc-rs offers X25519MLKEM768.
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
-        .expect("install rustls ring provider before any TLS use");
+        .expect("install rustls aws-lc-rs provider before any TLS use");
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

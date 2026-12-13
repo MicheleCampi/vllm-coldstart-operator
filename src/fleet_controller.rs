@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use futures::StreamExt;
+use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Node;
 use kube::{
     api::{Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams},
@@ -92,13 +92,13 @@ pub struct FleetContext {
 /// reconcile by the caller. Two candidates built moments apart from the same
 /// instant then carry comparable ages, and the comparator stays a pure function
 /// of its inputs.
-fn age_secs(observed_at: Option<&String>, now: DateTime<Utc>) -> Option<i64> {
+fn age_secs(observed_at: Option<&String>, now: Timestamp) -> Option<i64> {
     let t = observed_at?;
     // An unparseable timestamp yields None, which under a configured horizon
     // ranks as never observed. Silently treating it as fresh would let a
     // malformed status outrank a correctly reported stale one.
-    let parsed = DateTime::parse_from_rfc3339(t).ok()?;
-    Some((now - parsed.with_timezone(&Utc)).num_seconds())
+    let parsed: Timestamp = t.parse().ok()?;
+    Some(now.duration_since(parsed).as_secs())
 }
 
 /// ADR-0008 D1: what the planner ranked on for the node it chose, recorded as
@@ -131,7 +131,7 @@ fn decision_inputs(
     })
 }
 
-fn node_state_to_candidate(ns: &NodeState, now: DateTime<Utc>) -> Option<NodeCandidate> {
+fn node_state_to_candidate(ns: &NodeState, now: Timestamp) -> Option<NodeCandidate> {
     let status = ns.status.as_ref()?;
     Some(NodeCandidate {
         name: ns.name_any(),
@@ -153,7 +153,7 @@ fn node_state_to_candidate(ns: &NodeState, now: DateTime<Utc>) -> Option<NodeCan
 /// lends its signals, a choice that does not depend on the order the API server
 /// lists them in. A preemption notice counts from any of them: `preempted` is
 /// built from every NodeState.
-fn candidates_by_node(states: &[NodeState], now: DateTime<Utc>) -> BTreeMap<String, NodeCandidate> {
+fn candidates_by_node(states: &[NodeState], now: Timestamp) -> BTreeMap<String, NodeCandidate> {
     let mut sorted: Vec<&NodeState> = states.iter().collect();
     sorted.sort_by_key(|ns| (ns.name_any(), ns.namespace()));
     let mut out = BTreeMap::new();
@@ -367,7 +367,7 @@ async fn reconcile_inner(
     // ADR-0008 D2: one clock read per reconcile, shared by every candidate.
     // Reading it per candidate would give two nodes different notions of "now"
     // within the same decision, which is a difference the ordering could see.
-    let now = Utc::now();
+    let now = Timestamp::now();
     let gpu_request = fleet.spec.template.gpu;
     let selector = &fleet.spec.node_pool.selector;
     // Nodes are read once per reconcile: for ADR-0008 D3 capacity when the
@@ -1077,14 +1077,14 @@ mod tests {
                 mk("zeta", Some(Warmth::Cold)),
             ],
         ] {
-            let c = candidates_by_node(&states, Utc::now());
+            let c = candidates_by_node(&states, Timestamp::now());
             assert_eq!(c.len(), 1);
             assert_eq!(c["node-a"].warmth, Warmth::Warm);
         }
         // "aaa" sorts first but has no status, so the candidate is "zeta".
         let c = candidates_by_node(
             &[mk("aaa", None), mk("zeta", Some(Warmth::Cold))],
-            Utc::now(),
+            Timestamp::now(),
         );
         assert_eq!(c.len(), 1);
         assert_eq!(c["node-a"].warmth, Warmth::Cold);
