@@ -63,6 +63,18 @@ without `runAsUser` the pod is refused at admission and the service reads
 `progressDeadlineSeconds: 30`); with `runAsUser: 1000` the model serves as
 user 1000, Ready in 76 s, first request 200 in 2.17 s, no restart.
 
+## Dynamic Resource Allocation
+
+With `spec.deviceClassName` (ADR-0037) the served pod gets its devices from
+a ResourceClaim (`resource.k8s.io/v1`, Kubernetes 1.34 and later) instead
+of the `nvidia.com/gpu` limit. Tested on Kubernetes 1.37 with the DRA
+example driver (two simulated GPUs) and vLLM CPU v0.35.0: the claim is
+allocated and served (Ready in 66 s); a `NoExecute` DeviceTaintRule on the
+device evicts the pod at once and the replacement serves from the other
+device 120 s after the taint; with no healthy device the service reads
+`Ready=False` with the scheduler's reason; after the repair it serves
+again in 59 s. See `docs/evidence/dra-2026-12-13.md`.
+
 ## Upgrade
 
 From the previous release to this one (run behind this page: 0.24.0 to
