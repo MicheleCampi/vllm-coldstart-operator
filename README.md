@@ -139,6 +139,8 @@ A VllmService reads `Ready` only once its current spec serves (ADR-0034): while 
 
 With `spec.runAsUser` the served pod runs as that user, never root, with a writable home for the engine's caches, so it is admitted where the namespace enforces the Pod Security Standard `restricted` (ADR-0036); a pod refused at admission reads on the service itself (`Stalled`, with the refusal in the message). CI proves both on kind, with the operator's own namespace enforcing `restricted` too.
 
+With `spec.deviceClassName` the replica's GPUs come from Dynamic Resource Allocation (ADR-0037): the operator owns a ResourceClaimTemplate of that DeviceClass (`gpu.nvidia.com` for the NVIDIA DRA driver) and the server consumes its pod's claim instead of the `nvidia.com/gpu` limit. A GPU tainted as faulty (`DeviceTaintRule`, `NoExecute`) evicts only the pods that use it, and their replacements are allocated a healthy GPU. A pod the scheduler cannot place reads on the service (`pods unschedulable: ...`). CI proves claim, fault, no healthy device and repair on kind 1.37 with the Kubernetes DRA example driver.
+
 Weights can be required to carry a signature (ADR-0033). With `modelSignature`, the pod copies the `s3://` location, checks the copy with [OpenSSF Model Signing](https://github.com/sigstore/model-transparency) against the expected signer (Sigstore keyless), and vLLM serves the verified copy, read only; a missing signature, another signer or any changed, added or removed file stops the pod before vLLM starts:
 
 ```yaml
@@ -206,7 +208,7 @@ attested by the release workflow that builds the image it pins by digest
 
 ```bash
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.26.0 --namespace vllm-system --create-namespace --wait
+  --version 0.27.0 --namespace vllm-system --create-namespace --wait
 ```
 
 It installs the operator and its three CRDs, and no workload. The

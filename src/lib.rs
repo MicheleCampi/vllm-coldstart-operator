@@ -231,10 +231,33 @@ pub struct VllmServiceSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub run_as_user: Option<i64>,
+    /// Request the replica's devices through Dynamic Resource Allocation
+    /// (ADR-0037): the operator owns a ResourceClaimTemplate of this
+    /// DeviceClass (`gpu.nvidia.com` for the NVIDIA DRA driver) asking for
+    /// `gpu` devices, or one when `gpu` is 0, and the serving container
+    /// consumes the claim instead of the `nvidia.com/gpu` device-plugin
+    /// limit. Each pod gets its own claim, so a device the cluster taints
+    /// as faulty (DeviceTaintRule, NoExecute) evicts only the pods using it
+    /// and their replacements are allocated a healthy device. Unset (the
+    /// default): the device-plugin limit, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub device_class_name: Option<String>,
 }
 
 /// Home of a pod that runs as `runAsUser` (ADR-0036): an emptyDir, so the
 /// engine's caches (Hugging Face, vLLM, torch) are writable for any user id.
+/// ADR-0037: the name of the pod's DRA claim and of the container's
+/// reference to it.
+pub const DEVICE_CLAIM: &str = "devices";
+
+/// ADR-0037: how many devices one replica's claim asks for: `gpu`, or one
+/// device when the replica is a CPU server that only holds the device (the
+/// kind test with a simulated driver).
+pub fn device_count(gpu: i32) -> i64 {
+    i64::from(gpu.max(1))
+}
+
 pub const NON_ROOT_HOME: &str = "/home/vllm";
 
 /// OIDC issuer of GitHub Actions: the default signer of `modelSignature`.
@@ -545,6 +568,18 @@ pub fn with_replica_failure(message: String, failure: Option<&str>) -> String {
     }
 }
 
+/// ADR-0037: the scheduler's reason when a replica's pod exists but cannot
+/// be placed (PodScheduled=False, Unschedulable), such as no device left
+/// that the DRA claim may use after a device is tainted as faulty. Added to
+/// the status message so the service says why it is not ready. It does not
+/// set Stalled: the pod schedules on its own once a device or node frees.
+pub fn with_unschedulable(message: String, reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => format!("{message}; pods unschedulable: {r}"),
+        None => message,
+    }
+}
+
 pub const CONDITION_READY: &str = "Ready";
 pub const CONDITION_RECONCILING: &str = "Reconciling";
 pub const CONDITION_STALLED: &str = "Stalled";
@@ -656,7 +691,25 @@ pub fn phase_for(desired: i32, ready: i32) -> (&'static str, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::with_replica_failure;
+    use super::{device_count, with_replica_failure, with_unschedulable};
+
+    #[test]
+    fn an_unschedulable_pod_reads_on_the_status_message() {
+        let why = "0/1 nodes are available: 1 cannot allocate all claims. still not schedulable, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.";
+        assert_eq!(
+            with_unschedulable("0/1 replicas ready".into(), Some(why)),
+            format!("0/1 replicas ready; pods unschedulable: {why}")
+        );
+        assert_eq!(with_unschedulable("m".into(), None), "m");
+        assert_eq!(with_unschedulable("m".into(), Some("")), "m");
+    }
+
+    #[test]
+    fn a_claim_asks_for_the_gpus_or_one_device() {
+        assert_eq!(device_count(2), 2);
+        assert_eq!(device_count(1), 1);
+        assert_eq!(device_count(0), 1);
+    }
 
     #[test]
     fn a_replica_failure_reads_on_the_status_message() {

@@ -270,6 +270,7 @@ fn build_owned_vllm_service(
         // ADR-0035: fleet children keep the Deployment default (600 s).
         progress_deadline_seconds: None,
         run_as_user: None,
+        device_class_name: None,
     };
 
     let mut labels = BTreeMap::new();

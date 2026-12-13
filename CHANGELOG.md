@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.27.0] — 2026-12-13
+### Added
+- **`spec.deviceClassName`** (ADR-0037): the replica's devices come from Dynamic Resource Allocation. The operator owns a ResourceClaimTemplate of that DeviceClass, asking for `gpu` devices (one for a CPU server), and the serving container consumes the pod's claim instead of the `nvidia.com/gpu` limit. A device tainted `NoExecute` (DeviceTaintRule) evicts only the pods using it; their replacements are allocated a healthy device. The template's name carries a digest of class and count, so a change is a rolling update. Unset, nothing changes.
+- When a replica's pod cannot be scheduled (`PodScheduled=False`, `Unschedulable`), the scheduler's message is added to the VllmService status message (`pods unschedulable: ...`), for example no device left that the claim may use.
+- CI job "DRA claim, device fault and recovery" (workflow `compatibility`): on kind 1.37 with the Kubernetes DRA example driver (two simulated GPUs), claim, device fault, no healthy device and repair (H1-H4).
+### Changed
+- RBAC: `get`, `create` and `patch` on `resource.k8s.io` `resourceclaimtemplates`.
 ### Security
 - Dependencies updated (`cargo update`): 22 RustSec advisories closed, among them `rustls` 0.23.42, `rustls-webpki`, `quinn-proto`, `tokio` 1.52.3, `serde_json` 1.0.150, `kube-client` 5.1.0 and `url` 2.5.8 (OpenSSF Scorecard Vulnerabilities, 2026-12-12).
 - `chrono` (unmaintained, RUSTSEC-2026-0543) replaced by `jiff`, the time crate `k8s-openapi` already uses; `serde_yaml` (deprecated, `unsafe-libyaml` RUSTSEC-2024-0449) replaced by `serde_norway` in `crdgen`, whose output is byte-identical.
