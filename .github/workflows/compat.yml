@@ -351,7 +351,8 @@ jobs:
       # kubernetes-sigs/dra-example-driver v0.5.0 (2026-09-16): the chart
       # from the tagged commit, the image by tag and digest.
       DRA_DRIVER_COMMIT: 93ff610f3c3bfd603c592d1c281a236c1463edb9
-      DRA_DRIVER_IMAGE: registry.k8s.io/dra-example-driver/dra-example-driver:v0.5.0
+      DRA_DRIVER_REPOSITORY: registry.k8s.io/dra-example-driver/dra-example-driver
+      DRA_DRIVER_TAG: v0.5.0@sha256:c1488eb51e086bd6b885a667c7d059382844e54e5917a71bcf734c04edfbb62f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -394,7 +395,7 @@ jobs:
           git -C dra-example-driver checkout -q FETCH_HEAD
           helm install dra-example-driver dra-example-driver/deployments/helm/dra-example-driver \
             --namespace dra-example-driver --create-namespace \
-            --set image.repository="${DRA_DRIVER_IMAGE%:*}" --set image.tag="${DRA_DRIVER_IMAGE##*:}" \
+            --set image.repository="$DRA_DRIVER_REPOSITORY" --set image.tag="$DRA_DRIVER_TAG" \
             --set kubeletPlugin.numDevices=2 --wait --timeout 5m
           kubectl get pods -n dra-example-driver -o jsonpath='{range .items[*]}{.status.containerStatuses[*].imageID}{"\n"}{end}' | sort -u | sed 's/^/driver image: /'
           for i in $(seq 1 30); do
@@ -420,6 +421,9 @@ jobs:
           $k logs -n dra -l app=dra --all-containers --tail=150 || true
           $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=100 || true
           $k logs -n dra-example-driver --all-containers -l app.kubernetes.io/name=dra-example-driver --tail=100 || true
+          # A worker that dies with no Python error: kernel OOM kill or a fault.
+          sudo dmesg -T | grep -i -E 'oom|killed process|segfault|trap|general protection' | tail -20 || true
+          free -m || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

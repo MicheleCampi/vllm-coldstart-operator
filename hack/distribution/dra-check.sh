@@ -28,6 +28,11 @@ set -euo pipefail
 k() { kubectl --request-timeout=30s "$@"; }
 NS=dra
 DRIVER=gpu.example.com
+# The runner: vLLM's CPU image is measured on AVX-512 runners; record what
+# this one has, so a crash on another CPU is read as such.
+cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+isa=$(grep -o -w -E 'amx_bf16|avx512f|avx512_bf16' /proc/cpuinfo | sort -u | paste -sd, - || true)
+echo "runner cpu: $cpu (${isa:-avx2 only}), memory: $(free -m | awk '/^Mem:/{print $2" MiB total, "$7" MiB available"}')"
 k create namespace "$NS"
 
 k apply -f - <<YAML
@@ -55,7 +60,10 @@ YAML
 phase() { k get vllmservice dra -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true; }
 message() { k get vllmservice dra -n "$NS" -o jsonpath='{.status.message}' 2>/dev/null || true; }
 ready_cond() { k get vllmservice dra -n "$NS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true; }
-pod_name() { k get pods -n "$NS" -l app=dra --field-selector=status.phase!=Failed -o jsonpath='{.items[?(@.metadata.deletionTimestamp==null)].metadata.name}' 2>/dev/null | awk '{print $1}'; }
+# The serving pod that is not being deleted (jsonpath filters cannot test for
+# a missing field, so a go-template does it).
+pod_name() { k get pods -n "$NS" -l app=dra --field-selector=status.phase!=Failed -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' 2>/dev/null | head -1; }
+restarts() { k get pods -n "$NS" -l app=dra -o jsonpath='{.items[*].status.containerStatuses[*].restartCount}' 2>/dev/null || true; }
 # The device allocated to a pod's claim, as driver/pool/device.
 device_of() {
   k get resourceclaims -n "$NS" -o json | python3 -c '
@@ -74,7 +82,7 @@ wait_ready() { # timeout-seconds -> prints elapsed seconds, 0 if Ready + 200
   local t0=$SECONDS p
   while [ $((SECONDS - t0)) -lt "$1" ]; do
     p=$(phase)
-    echo "  $((SECONDS - t0)) s phase=${p:-none} pod=$(pod_name)" >&2
+    echo "  $((SECONDS - t0)) s phase=${p:-none} pod=$(pod_name) restarts=$(restarts)" >&2
     if [ "$p" = Ready ] && served; then echo $((SECONDS - t0)); return 0; fi
     sleep 5
   done
@@ -133,6 +141,10 @@ k wait -n "$NS" --for=condition=Ready pod/client --timeout=180s
 echo "== H1: the device comes from the pod's claim"
 h1_ready=$(wait_ready 1200)
 pod1=$(pod_name)
+if [ -z "$pod1" ] || [ "$h1_ready" -lt 0 ]; then
+  echo "H1 refuted: no Ready serving pod in 1200 s (pod='${pod1}', restarts=$(restarts), cpu ${isa:-avx2 only})" >&2
+  exit 1
+fi
 dev1=$(device_of "$pod1")
 gpu_env=$(k exec -n "$NS" "$pod1" -c inference -- env 2>/dev/null | grep -c '^GPU_DEVICE_[0-9]*=' || true)
 limit=$(k get pod -n "$NS" "$pod1" -o jsonpath='{.spec.containers[0].resources.limits.nvidia\.com/gpu}')
