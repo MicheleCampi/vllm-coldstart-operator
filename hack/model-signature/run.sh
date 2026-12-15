@@ -129,6 +129,22 @@ remove() {
     [ "$n" = 0 ] && break
     sleep 5
   done
+  # A force delete removes the API object at once, while the kubelet still
+  # stops the containers (pre-stop sleep included): the next rep's server
+  # would start next to the old one on the single node and could restart
+  # (H1 refuted on S reps 3 and 5, job 152815663516). Wait until no pod
+  # sandbox of the service is left ready on any kind node.
+  local nodes left
+  nodes=$(kind get nodes --name "${KIND_CLUSTER:-model-signature}" 2>/dev/null || true)
+  for i in $(seq 1 40); do
+    left=0
+    for node in $nodes; do
+      left=$((left + $(docker exec "$node" crictl pods --name "^$1-" --state ready -q 2>/dev/null | wc -l)))
+    done
+    echo "$1: sandboxes left on the nodes $left ($i)"
+    [ "$left" = 0 ] && break
+    sleep 5
+  done
 }
 
 # Init and main container facts of the service's pod, as one JSON object.
