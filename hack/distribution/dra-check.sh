@@ -21,8 +21,10 @@
 #       scheduled and the service is Ready again and answers 200 within 300 s
 #   H5  no drain on a faulty device (ADR-0038): the pod evicted in H2 is
 #       gone within 30 s of the taint, not after its 110 s pre-stop drain
-#       (119 s before ADR-0038, run 49092144763), because the operator
-#       shortens its deletion to 5 s; the operator logs it
+#       (119 s before ADR-0038, run 49092144763); the operator logs the
+#       shortened deletion. Amendment 1 (after run 1 refuted H5, 118 s: the
+#       1.37 kubelet does not cut a running pre-stop hook): the drain now ends
+#       once vLLM has nothing in flight; threshold unchanged
 # A client pod in the cluster sends one request per second through the
 # Service for the whole run; its failures are reported (not a hypothesis:
 # with one replica, a device fault is an outage until the replacement is

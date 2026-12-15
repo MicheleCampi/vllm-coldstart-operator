@@ -1,7 +1,7 @@
 # ADR-0038: No drain for a pod evicted from a faulty device
 
-Status: Accepted; unit-tested; on kind in CI (workflow `compatibility`, job
-"DRA claim, device fault and recovery", H5 in
+Status: Accepted, amended once (below); unit-tested; on kind in CI (workflow
+`compatibility`, job "DRA claim, device fault and recovery", H5 in
 `hack/distribution/dra-check.sh`). Not yet on a real GPU.
 Date: 2026-12-15
 
@@ -45,6 +45,35 @@ Measured twice:
 4. Not a spec field. Who wants a drain on a device taken out of service for
    maintenance uses the `NoSchedule` effect and a rollout, or a toleration
    with `tolerationSeconds`, which Kubernetes offers for that case.
+
+## Amendment 1 (2026-12-15, after the first run, before any claim)
+
+The first run refuted H5 (job 152799970528, kind 1.37.0): the operator
+shortened the deletion within a second of the taint (its log says so), and
+the pod was still gone only after 118 s. H1-H4 held. The cause is in the
+kubelet: on Kubernetes 1.37 `executePreStopHook` waits for the hook or the
+grace it started with, and a shorter grace period that arrives later does
+not interrupt it. The kubelet on Kubernetes' main branch does interrupt it
+("a shorter deletion grace period supersedes this hook invocation"), so
+decision 1 is kept for the kubelets that carry that change.
+
+For 1.37, the drain itself changes, for every termination:
+
+5. The pre-stop hook is no longer a fixed 110 s sleep. It is a script that
+   waits `DRAIN_MIN_SECONDS` (15 s, for the endpoint to leave the Service
+   and the routers in front of it), then reads the local server's
+   `vllm:num_requests_running` and `vllm:num_requests_waiting` once a
+   second and returns as soon as both are 0, at 110 s at the latest. A
+   server whose metrics do not answer is drained for the full 110 s, and an
+   image without `python3` (the llm-d simulator of ADR-0024) runs the fixed
+   `sleep 110` through the shell, as before.
+6. Consequence beyond device faults: a rollout or node drain of a replica
+   with nothing in flight ends its drain after 15 s instead of 110 s; a
+   replica with streams in flight still waits for them, up to 110 s, as
+   ADR-0019 and ADR-0024 require. The image needs `/bin/sh`.
+
+H5 and its threshold are unchanged. The zero-downtime, fault and canary jobs
+in CI, which rely on the drain, run on this change too.
 
 ## How it is proven
 

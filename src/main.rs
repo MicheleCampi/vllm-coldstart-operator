@@ -13,8 +13,8 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction,
     HostPathVolumeSource, Lifecycle, LifecycleHandler, PodSpec, PodTemplateSpec, Probe,
-    ResourceRequirements, Service, ServicePort, ServiceSpec, SleepAction, TopologySpreadConstraint,
-    Volume, VolumeMount,
+    ResourceRequirements, Service, ServicePort, ServiceSpec, TopologySpreadConstraint, Volume,
+    VolumeMount,
 };
 use k8s_openapi::api::core::v1::{EnvVarSource, SecretKeySelector};
 use k8s_openapi::api::networking::v1::{
@@ -103,6 +103,46 @@ const TERMINATION_GRACE_SECONDS: i64 = 120;
 /// load profile (53.7 s, 589 tokens, B-005); ADR-0024 raised it from 30 s,
 /// which cut such streams once the simulator ran at the L4's speed.
 const PRE_STOP_SLEEP_SECONDS: i64 = 110;
+/// ADR-0038: the drain ends early once the local server has nothing in
+/// flight, but never before this: the time for its endpoint to leave the
+/// Service and the routers in front of it, so no new request arrives after.
+const DRAIN_MIN_SECONDS: i64 = 15;
+const _: () = assert!(DRAIN_MIN_SECONDS < PRE_STOP_SLEEP_SECONDS);
+/// ADR-0038: the pre-stop drain. After `DRAIN_MIN_SECONDS` it reads the
+/// server's own gauges (`vllm:num_requests_running` and `_waiting`, served
+/// without the API key) once a second and returns when both are 0; it
+/// returns at `PRE_STOP_SLEEP_SECONDS` at the latest, as the ADR-0019 sleep
+/// did. A server whose metrics do not answer is drained for the full time.
+/// argv[1] and argv[2] are the minimum and the maximum, in seconds.
+const DRAIN_SCRIPT: &str = r#"import sys, time, urllib.request as u
+t0 = time.monotonic()
+low, high = float(sys.argv[1]), float(sys.argv[2])
+time.sleep(low)
+while time.monotonic() - t0 < high:
+    try:
+        t = u.urlopen("http://127.0.0.1:8000/metrics", timeout=2).read().decode()
+        g = [l for l in t.splitlines() if l.startswith(("vllm:num_requests_running", "vllm:num_requests_waiting"))]
+        if g and sum(float(l.rsplit(" ", 1)[1]) for l in g) == 0:
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(1)
+"#;
+
+/// ADR-0038: the pre-stop command. An image without python3 (the llm-d
+/// simulator) keeps the fixed ADR-0019 sleep, through the shell.
+fn drain_command() -> Vec<String> {
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!(
+            r#"python3 -c "$1" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} 2>/dev/null || sleep {PRE_STOP_SLEEP_SECONDS}"#
+        ),
+        "drain".to_string(),
+        DRAIN_SCRIPT.to_string(),
+    ]
+}
+
 /// Grace for a pod with no GPU: the pre-stop sleep, then 10 s for the process.
 const CPU_TERMINATION_GRACE_SECONDS: i64 = PRE_STOP_SLEEP_SECONDS + 10;
 /// ADR-0029: what vLLM needs after its in-flight requests end or are
@@ -749,9 +789,10 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         volume_mounts,
         security_context: Some(security_context),
         lifecycle: Some(Lifecycle {
+            // ADR-0038: drain until idle, at most the ADR-0019 sleep.
             pre_stop: Some(LifecycleHandler {
-                sleep: Some(SleepAction {
-                    seconds: PRE_STOP_SLEEP_SECONDS,
+                exec: Some(ExecAction {
+                    command: Some(drain_command()),
                 }),
                 ..Default::default()
             }),
@@ -1727,13 +1768,18 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
                 .template
                 .spec
                 .expect("pod spec");
-            let sleep = pod.containers[0]
+            let cmd = pod.containers[0]
                 .lifecycle
                 .as_ref()
                 .and_then(|l| l.pre_stop.as_ref())
-                .and_then(|h| h.sleep.as_ref())
-                .map(|s| s.seconds);
-            assert_eq!(sleep, Some(PRE_STOP_SLEEP_SECONDS), "gpu {gpu}");
+                .and_then(|h| h.exec.as_ref())
+                .and_then(|e| e.command.clone())
+                .expect("pre-stop exec");
+            assert_eq!(cmd, drain_command(), "gpu {gpu}");
+            // ADR-0038: the drain's ceiling is the ADR-0019 sleep, and an
+            // image without python falls back to that sleep.
+            assert!(cmd[2].ends_with(&format!("|| sleep {PRE_STOP_SLEEP_SECONDS}")));
+            assert!(cmd[2].contains(&format!(" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} ")));
             let grace = pod.termination_grace_period_seconds.expect("grace");
             assert!(grace > PRE_STOP_SLEEP_SECONDS, "gpu {gpu}: grace {grace}");
         }
