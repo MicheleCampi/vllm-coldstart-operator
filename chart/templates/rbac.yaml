@@ -61,9 +61,11 @@ rules:
 # D-0145: the scale-up-from-zero placeholder Pod, owned by its fleet.
 # ADR-0028: list and delete the pods it manages on a node that shuts down
 # (label app.kubernetes.io/managed-by), so they leave the Service.
+# ADR-0038: watch them, and shorten the deletion of one evicted from a
+# faulty device (DeviceTaintRule NoExecute).
 - apiGroups: [""]
   resources: ["pods"]
-  verbs: ["get", "list", "create", "patch", "delete"]
+  verbs: ["get", "list", "watch", "create", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

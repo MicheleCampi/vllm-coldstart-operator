@@ -337,7 +337,8 @@ jobs:
   dra:
     # ADR-0037: devices through a DRA claim, a device fault injected as a
     # DeviceTaintRule and the recovery; protocol in
-    # hack/distribution/dra-check.sh (H1-H4). The Kubernetes DRA example
+    # hack/distribution/dra-check.sh (H1-H4; H5 no drain on a faulty device,
+    # ADR-0038). The Kubernetes DRA example
     # driver advertises two simulated GPUs; vLLM serves on CPU and holds one.
     name: DRA claim, device fault and recovery, vLLM CPU v0.35.0 on kubernetes 1.37
     needs: build
@@ -404,7 +405,7 @@ jobs:
           done
           kubectl get deviceclass gpu.example.com
           helm install vcso "$(ls dist/vllm-coldstart-operator-*.tgz)" --namespace vllm-system --create-namespace --wait --timeout 5m
-      - name: H1 claim, H2 fault and recovery, H3 no healthy device, H4 repair
+      - name: H1 claim, H2 fault and recovery, H3 no healthy device, H4 repair, H5 no drain
         env:
           IMAGE: vllm-cpu-ci:v0.35.0
           VLLM_VERSION: v0.35.0
@@ -418,6 +419,7 @@ jobs:
           $k get devicetaintrules,resourceslices -o yaml || true
           $k get events -n dra || true
           $k describe pods -n dra || true
+          $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=200 || true
           $k logs -n dra -l app=dra --all-containers --tail=150 || true
           $k logs -n vllm-system -l app.kubernetes.io/name=vllm-coldstart-operator --tail=100 || true
           $k logs -n dra-example-driver --all-containers -l app.kubernetes.io/name=dra-example-driver --tail=100 || true

@@ -50,6 +50,7 @@ use vllm_coldstart_operator::{
     NON_ROOT_HOME, RESERVED_ENV,
 };
 
+mod device_fault;
 mod fleet_controller;
 mod node_drain;
 mod provision;
@@ -1258,7 +1259,9 @@ async fn main() -> anyhow::Result<()> {
     let fleet_fut = fleet_controller::run(fleet_client, fleet_metrics);
     // ADR-0028: pods off the Service when their node shuts down.
     let drain_fut = node_drain::run(client.clone(), MANAGER);
-    tokio::join!(vllm_fut, fleet_fut, drain_fut);
+    // ADR-0038: no drain for a pod evicted from a faulty device.
+    let fault_fut = device_fault::run(client.clone(), MANAGER);
+    tokio::join!(vllm_fut, fleet_fut, drain_fut, fault_fut);
 
     Ok(())
 }
