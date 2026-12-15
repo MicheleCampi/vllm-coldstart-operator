@@ -17,6 +17,17 @@ Kubernetes v1.37.0, DRA example driver v0.5.0 with two simulated GPUs. All
 
 Result line: `{"vllm": "v0.35.0", "h1": true, "h1_ready_s": 70, "h2": true, "evict_s": 0, "gone_s": 23, "recover_s": 73, "h3": true, "evict_3_s": 77, "says_s": 0, "h4": true, "repair_s": 71, "h5": true}`
 
+## On the tag (run 49650017127, `v0.28.0`, Intel Xeon 6975P-C)
+
+**H5 refuted on this run: gone after 37 s**, above the 30 s threshold. H1-H4
+held, and the replacement was Ready with 200 66 s after the taint. The
+threshold stays as written: across the three runs of the final code, H5 held
+twice (23 s, 23 s) and failed once (37 s). Against 117 s the drain is gone,
+but the 30 s bound is not met reliably. Between the drain's 15 s floor and the
+pod's removal, the time is vLLM CPU's own exit after SIGTERM plus the kubelet,
+and it varies by runner. Not tuned after the fact. The next step is to measure
+that exit time separately before any change to the floor or the threshold.
+
 ## The runs before it
 
 - Run 1 (`6cc8fe8`, only the shortened deletion): **H5 refuted**, gone after
