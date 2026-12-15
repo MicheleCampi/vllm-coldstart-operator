@@ -57,7 +57,9 @@ not interrupt it. The kubelet on Kubernetes' main branch does interrupt it
 ("a shorter deletion grace period supersedes this hook invocation"), so
 decision 1 is kept for the kubelets that carry that change.
 
-For 1.37, the drain itself changes, for every termination:
+For 1.37, the drain itself changes, for the replicas whose devices come from
+DRA claims (`spec.deviceClassName`, ADR-0037), the only ones a device taint
+can evict:
 
 5. The pre-stop hook is no longer a fixed 110 s sleep. It is a script that
    waits `DRAIN_MIN_SECONDS` (15 s, for the endpoint to leave the Service
@@ -67,10 +69,15 @@ For 1.37, the drain itself changes, for every termination:
    server whose metrics do not answer is drained for the full 110 s, and an
    image without `python3` (the llm-d simulator of ADR-0024) runs the fixed
    `sleep 110` through the shell, as before.
-6. Consequence beyond device faults: a rollout or node drain of a replica
-   with nothing in flight ends its drain after 15 s instead of 110 s; a
-   replica with streams in flight still waits for them, up to 110 s, as
-   ADR-0019 and ADR-0024 require. The image needs `/bin/sh`.
+6. Consequence beyond device faults, on those replicas: a rollout or node
+   drain with nothing in flight ends its drain after 15 s instead of 110 s;
+   streams in flight are still waited for, up to 110 s, as ADR-0019 and
+   ADR-0024 require. The image needs `/bin/sh`.
+7. Every other replica keeps the fixed sleep, so its pod template does not
+   change and an operator upgrade does not roll it (CI job "upgrade from the
+   previous release" failed on the first version of this amendment, which
+   changed the hook for every replica). A replica on DRA devices rolls once
+   on the upgrade to 0.28.0.
 
 H5 and its threshold are unchanged. The zero-downtime, fault and canary jobs
 in CI, which rely on the drain, run on this change too.

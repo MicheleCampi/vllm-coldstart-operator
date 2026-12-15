@@ -13,8 +13,8 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::api::core::v1::{
     Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction,
     HostPathVolumeSource, Lifecycle, LifecycleHandler, PodSpec, PodTemplateSpec, Probe,
-    ResourceRequirements, Service, ServicePort, ServiceSpec, TopologySpreadConstraint, Volume,
-    VolumeMount,
+    ResourceRequirements, Service, ServicePort, ServiceSpec, SleepAction, TopologySpreadConstraint,
+    Volume, VolumeMount,
 };
 use k8s_openapi::api::core::v1::{EnvVarSource, SecretKeySelector};
 use k8s_openapi::api::networking::v1::{
@@ -789,12 +789,23 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         volume_mounts,
         security_context: Some(security_context),
         lifecycle: Some(Lifecycle {
-            // ADR-0038: drain until idle, at most the ADR-0019 sleep.
-            pre_stop: Some(LifecycleHandler {
-                exec: Some(ExecAction {
-                    command: Some(drain_command()),
-                }),
-                ..Default::default()
+            // ADR-0038: a replica on DRA devices drains until idle, at most
+            // the ADR-0019 sleep; any other keeps the sleep, so an operator
+            // upgrade does not roll it.
+            pre_stop: Some(if device_claim(svc).is_some() {
+                LifecycleHandler {
+                    exec: Some(ExecAction {
+                        command: Some(drain_command()),
+                    }),
+                    ..Default::default()
+                }
+            } else {
+                LifecycleHandler {
+                    sleep: Some(SleepAction {
+                        seconds: PRE_STOP_SLEEP_SECONDS,
+                    }),
+                    ..Default::default()
+                }
             }),
             ..Default::default()
         }),
@@ -1768,20 +1779,45 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
                 .template
                 .spec
                 .expect("pod spec");
-            let cmd = pod.containers[0]
+            let sleep = pod.containers[0]
                 .lifecycle
                 .as_ref()
                 .and_then(|l| l.pre_stop.as_ref())
-                .and_then(|h| h.exec.as_ref())
-                .and_then(|e| e.command.clone())
-                .expect("pre-stop exec");
-            assert_eq!(cmd, drain_command(), "gpu {gpu}");
-            // ADR-0038: the drain's ceiling is the ADR-0019 sleep, and an
-            // image without python falls back to that sleep.
-            assert!(cmd[2].ends_with(&format!("|| sleep {PRE_STOP_SLEEP_SECONDS}")));
-            assert!(cmd[2].contains(&format!(" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} ")));
+                .and_then(|h| h.sleep.as_ref())
+                .map(|s| s.seconds);
+            assert_eq!(sleep, Some(PRE_STOP_SLEEP_SECONDS), "gpu {gpu}");
             let grace = pod.termination_grace_period_seconds.expect("grace");
             assert!(grace > PRE_STOP_SLEEP_SECONDS, "gpu {gpu}: grace {grace}");
+        }
+    }
+
+    #[test]
+    fn a_replica_on_dra_devices_drains_until_idle() {
+        // ADR-0038: with deviceClassName the pre-stop hook is the drain
+        // script, capped at the ADR-0019 sleep, which an image without
+        // python falls back to; without it the sleep stays (no roll).
+        for gpu in [0, 1] {
+            let pod = build_deployment(&svc_with(json!({
+                "model": "m", "gpu": gpu, "cpu": "1", "memory": "6Gi",
+                "deviceClassName": "gpu.nvidia.com",
+            })))
+            .unwrap()
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap();
+            let hook = pod.containers[0]
+                .lifecycle
+                .as_ref()
+                .and_then(|l| l.pre_stop.clone())
+                .expect("pre-stop");
+            assert!(hook.sleep.is_none(), "gpu {gpu}");
+            let cmd = hook.exec.and_then(|e| e.command).expect("exec");
+            assert_eq!(cmd, drain_command(), "gpu {gpu}");
+            assert!(cmd[2].ends_with(&format!("|| sleep {PRE_STOP_SLEEP_SECONDS}")));
+            assert!(cmd[2].contains(&format!(" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} ")));
+            assert!(pod.termination_grace_period_seconds.unwrap() > PRE_STOP_SLEEP_SECONDS);
         }
     }
 

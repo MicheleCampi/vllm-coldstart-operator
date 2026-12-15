@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.28.0] — 2026-12-15
 ### Changed
 - **No drain for a pod evicted from a faulty device** (ADR-0038). When the device taint eviction controller deletes a serving pod (`DisruptionTarget`, reason `DeletionByDeviceTaintManager`, from a `NoExecute` DeviceTaintRule), the operator shortens its deletion to 5 s, so it does not spend the 110 s pre-stop drain on a device that can no longer serve. Live on an L4 that drain was 110 s of a 204 s repair (gke A-033, finding F11). Other evictions keep the drain.
-- **The pre-stop drain ends when the server is idle** (ADR-0038 amendment 1): after 15 s it reads vLLM's `num_requests_running` and `num_requests_waiting` and returns when both are 0, at 110 s at the latest, as the fixed sleep did. On Kubernetes 1.37 the kubelet does not cut a running pre-stop hook when the grace period is shortened, so this is what frees a faulty device's pod. An image without `python3` keeps `sleep 110`; the image needs `/bin/sh`.
+- **On replicas with `deviceClassName`, the pre-stop drain ends when the server is idle** (ADR-0038 amendment 1; such a replica rolls once on this upgrade, every other keeps the fixed sleep and does not roll): after 15 s it reads vLLM's `num_requests_running` and `num_requests_waiting` and returns when both are 0, at 110 s at the latest, as the fixed sleep did. On Kubernetes 1.37 the kubelet does not cut a running pre-stop hook when the grace period is shortened, so this is what frees a faulty device's pod. An image without `python3` keeps `sleep 110`; the image needs `/bin/sh`.
 - RBAC: `watch` on `pods`.
 - CI job "DRA claim, device fault and recovery": H5, the evicted pod is gone within 30 s of the taint (119 s before).
 
