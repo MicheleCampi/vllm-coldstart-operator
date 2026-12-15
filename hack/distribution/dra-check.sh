@@ -19,6 +19,12 @@
 #       message ("pods unschedulable: ..."), not only in the pod's events
 #   H4  repair: once both taint rules are deleted, the pending pod is
 #       scheduled and the service is Ready again and answers 200 within 300 s
+#   H5  no drain on a faulty device (ADR-0038): the pod evicted in H2 is
+#       gone within 30 s of the taint, not after its 110 s pre-stop drain
+#       (119 s before ADR-0038, run 49092144763); the operator logs the
+#       shortened deletion. Amendment 1 (after run 1 refuted H5, 118 s: the
+#       1.37 kubelet does not cut a running pre-stop hook): the drain now ends
+#       once vLLM has nothing in flight; threshold unchanged
 # A client pod in the cluster sends one request per second through the
 # Service for the whole run; its failures are reported (not a hypothesis:
 # with one replica, a device fault is an outage until the replacement is
@@ -158,8 +164,7 @@ t_taint=$SECONDS
 t_taint_epoch=$(date +%s)
 taint fault-1 "$dev1"
 # Evicted = the taint manager asked for the pod's deletion (deletionTimestamp
-# set); the pod then drains through its preStop (110 s) and grace period
-# (120 s) before it is gone, which is reported, not judged (amendment 1).
+# set). Gone = the pod object no longer exists: judged by H5 (ADR-0038).
 evict_s=-1 gone_s=-1
 while [ $((SECONDS - t_taint)) -lt 180 ]; do
   del=$(k get pod -n "$NS" "$pod1" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null) || { gone_s=$((SECONDS - t_taint)); [ "$evict_s" -ge 0 ] || evict_s=$gone_s; break; }
@@ -175,6 +180,10 @@ dev2=$(device_of "$pod2")
 echo "eviction started after ${evict_s} s, pod gone after ${gone_s} s (events DeviceTaintManagerEviction=$evicted_event); replacement $pod2 on $dev2; Ready+200 ${recover_s} s after the taint"
 h2=false
 if [ "$evict_s" -ge 0 ] && [ "$evict_s" -le 60 ] && [ -n "$dev2" ] && [ "$dev2" != "$dev1" ] && [ "$recover_s" -ge 0 ] && [ "$recover_s" -le 300 ]; then h2=true; fi
+shortened=$(k logs -n "${OPERATOR_NS:-vllm-system}" -l app.kubernetes.io/name=vllm-coldstart-operator --tail=-1 2>/dev/null | grep -c "pod $NS/$pod1 evicted from a faulty device: deletion shortened" || true)
+echo "H5: pod gone ${gone_s} s after the taint; operator log lines for the shortened deletion: $shortened"
+h5=false
+if [ "$gone_s" -ge 0 ] && [ "$gone_s" -le 30 ] && [ "$shortened" -ge 1 ]; then h5=true; fi
 
 echo "== H3: the second device fails too"
 t3=$SECONDS
@@ -207,10 +216,10 @@ h4=false
 
 k logs -n "$NS" client > dra-probe.jsonl || true
 python3 - "$VLLM_VERSION" "$h1" "$h1_ready" "$dev1" "$gpu_env" "$h2" "$evict_s" "$gone_s" "$evicted_event" "$dev2" "$recover_s" \
-  "$h3" "$evict3_s" "$says_s" "$msg" "$h4" "$repair_s" "$t_taint_epoch" <<'PY'
+  "$h3" "$evict3_s" "$says_s" "$msg" "$h4" "$repair_s" "$t_taint_epoch" "$h5" "$shortened" <<'PY'
 import json, sys
 (v, h1, h1_ready, dev1, gpu_env, h2, evict_s, gone_s, ev, dev2, recover_s,
- h3, evict3_s, says_s, msg, h4, repair_s, t_taint) = sys.argv[1:]
+ h3, evict3_s, says_s, msg, h4, repair_s, t_taint, h5, shortened) = sys.argv[1:]
 probe = [json.loads(l) for l in open("dra-probe.jsonl") if l.startswith("{")]
 before = [p for p in probe if p["t"] < float(t_taint)]
 after = [p for p in probe if p["t"] >= float(t_taint)]
@@ -222,6 +231,7 @@ r = {"vllm": v, "h1": h1 == "true", "h1_ready_s": int(h1_ready), "device_1": dev
      "h2": h2 == "true", "evict_s": int(evict_s), "gone_s": int(gone_s), "eviction_events": int(ev), "device_2": dev2, "recover_s": int(recover_s),
      "h3": h3 == "true", "evict_3_s": int(evict3_s), "says_s": int(says_s), "message": msg[:400],
      "h4": h4 == "true", "repair_s": int(repair_s),
+     "h5": h5 == "true", "shortened_log_lines": int(shortened),
      "probe": {"requests": len(probe), "steady_before_fault": len(steady),
                "failed_steady_before_fault": sum(p["code"] != 200 for p in steady),
                "after_fault": len(after), "failed_after_fault": len(fails_after)}}
@@ -230,7 +240,8 @@ open("dra-result.json", "w").write(json.dumps(r) + "\n")
 for h, text in [("h1", "device from the pod's DRA claim, env from the driver, no device-plugin limit, 200"),
                 ("h2", "NoExecute taint starts the eviction within 60 s, replacement on the other device, Ready+200 within 300 s"),
                 ("h3", "no healthy device: Ready=False with the scheduler's reason on the service within 60 s"),
-                ("h4", "taints removed: Ready+200 within 300 s")]:
+                ("h4", "taints removed: Ready+200 within 300 s"),
+                ("h5", "evicted pod gone within 30 s of the taint, no 110 s drain (ADR-0038)")]:
     print(f"{h.upper()} {text}: {'holds' if r[h] else 'refuted'}")
-sys.exit(0 if all(r[h] for h in ("h1", "h2", "h3", "h4")) else 1)
+sys.exit(0 if all(r[h] for h in ("h1", "h2", "h3", "h4", "h5")) else 1)
 PY

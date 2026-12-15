@@ -50,6 +50,7 @@ use vllm_coldstart_operator::{
     NON_ROOT_HOME, RESERVED_ENV,
 };
 
+mod device_fault;
 mod fleet_controller;
 mod node_drain;
 mod provision;
@@ -102,6 +103,46 @@ const TERMINATION_GRACE_SECONDS: i64 = 120;
 /// load profile (53.7 s, 589 tokens, B-005); ADR-0024 raised it from 30 s,
 /// which cut such streams once the simulator ran at the L4's speed.
 const PRE_STOP_SLEEP_SECONDS: i64 = 110;
+/// ADR-0038: the drain ends early once the local server has nothing in
+/// flight, but never before this: the time for its endpoint to leave the
+/// Service and the routers in front of it, so no new request arrives after.
+const DRAIN_MIN_SECONDS: i64 = 15;
+const _: () = assert!(DRAIN_MIN_SECONDS < PRE_STOP_SLEEP_SECONDS);
+/// ADR-0038: the pre-stop drain. After `DRAIN_MIN_SECONDS` it reads the
+/// server's own gauges (`vllm:num_requests_running` and `_waiting`, served
+/// without the API key) once a second and returns when both are 0; it
+/// returns at `PRE_STOP_SLEEP_SECONDS` at the latest, as the ADR-0019 sleep
+/// did. A server whose metrics do not answer is drained for the full time.
+/// argv[1] and argv[2] are the minimum and the maximum, in seconds.
+const DRAIN_SCRIPT: &str = r#"import sys, time, urllib.request as u
+t0 = time.monotonic()
+low, high = float(sys.argv[1]), float(sys.argv[2])
+time.sleep(low)
+while time.monotonic() - t0 < high:
+    try:
+        t = u.urlopen("http://127.0.0.1:8000/metrics", timeout=2).read().decode()
+        g = [l for l in t.splitlines() if l.startswith(("vllm:num_requests_running", "vllm:num_requests_waiting"))]
+        if g and sum(float(l.rsplit(" ", 1)[1]) for l in g) == 0:
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(1)
+"#;
+
+/// ADR-0038: the pre-stop command. An image without python3 (the llm-d
+/// simulator) keeps the fixed ADR-0019 sleep, through the shell.
+fn drain_command() -> Vec<String> {
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!(
+            r#"python3 -c "$1" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} 2>/dev/null || sleep {PRE_STOP_SLEEP_SECONDS}"#
+        ),
+        "drain".to_string(),
+        DRAIN_SCRIPT.to_string(),
+    ]
+}
+
 /// Grace for a pod with no GPU: the pre-stop sleep, then 10 s for the process.
 const CPU_TERMINATION_GRACE_SECONDS: i64 = PRE_STOP_SLEEP_SECONDS + 10;
 /// ADR-0029: what vLLM needs after its in-flight requests end or are
@@ -748,11 +789,23 @@ fn build_deployment(svc: &VllmService) -> Result<Deployment, Error> {
         volume_mounts,
         security_context: Some(security_context),
         lifecycle: Some(Lifecycle {
-            pre_stop: Some(LifecycleHandler {
-                sleep: Some(SleepAction {
-                    seconds: PRE_STOP_SLEEP_SECONDS,
-                }),
-                ..Default::default()
+            // ADR-0038: a replica on DRA devices drains until idle, at most
+            // the ADR-0019 sleep; any other keeps the sleep, so an operator
+            // upgrade does not roll it.
+            pre_stop: Some(if device_claim(svc).is_some() {
+                LifecycleHandler {
+                    exec: Some(ExecAction {
+                        command: Some(drain_command()),
+                    }),
+                    ..Default::default()
+                }
+            } else {
+                LifecycleHandler {
+                    sleep: Some(SleepAction {
+                        seconds: PRE_STOP_SLEEP_SECONDS,
+                    }),
+                    ..Default::default()
+                }
             }),
             ..Default::default()
         }),
@@ -1258,7 +1311,9 @@ async fn main() -> anyhow::Result<()> {
     let fleet_fut = fleet_controller::run(fleet_client, fleet_metrics);
     // ADR-0028: pods off the Service when their node shuts down.
     let drain_fut = node_drain::run(client.clone(), MANAGER);
-    tokio::join!(vllm_fut, fleet_fut, drain_fut);
+    // ADR-0038: no drain for a pod evicted from a faulty device.
+    let fault_fut = device_fault::run(client.clone(), MANAGER);
+    tokio::join!(vllm_fut, fleet_fut, drain_fut, fault_fut);
 
     Ok(())
 }
@@ -1733,6 +1788,36 @@ u.urlopen(u.Request(b + "/v1/completions", data=d, headers=h), timeout=110).read
             assert_eq!(sleep, Some(PRE_STOP_SLEEP_SECONDS), "gpu {gpu}");
             let grace = pod.termination_grace_period_seconds.expect("grace");
             assert!(grace > PRE_STOP_SLEEP_SECONDS, "gpu {gpu}: grace {grace}");
+        }
+    }
+
+    #[test]
+    fn a_replica_on_dra_devices_drains_until_idle() {
+        // ADR-0038: with deviceClassName the pre-stop hook is the drain
+        // script, capped at the ADR-0019 sleep, which an image without
+        // python falls back to; without it the sleep stays (no roll).
+        for gpu in [0, 1] {
+            let pod = build_deployment(&svc_with(json!({
+                "model": "m", "gpu": gpu, "cpu": "1", "memory": "6Gi",
+                "deviceClassName": "gpu.nvidia.com",
+            })))
+            .unwrap()
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap();
+            let hook = pod.containers[0]
+                .lifecycle
+                .as_ref()
+                .and_then(|l| l.pre_stop.clone())
+                .expect("pre-stop");
+            assert!(hook.sleep.is_none(), "gpu {gpu}");
+            let cmd = hook.exec.and_then(|e| e.command).expect("exec");
+            assert_eq!(cmd, drain_command(), "gpu {gpu}");
+            assert!(cmd[2].ends_with(&format!("|| sleep {PRE_STOP_SLEEP_SECONDS}")));
+            assert!(cmd[2].contains(&format!(" {DRAIN_MIN_SECONDS} {PRE_STOP_SLEEP_SECONDS} ")));
+            assert!(pod.termination_grace_period_seconds.unwrap() > PRE_STOP_SLEEP_SECONDS);
         }
     }
 

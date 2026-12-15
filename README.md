@@ -208,7 +208,7 @@ attested by the release workflow that builds the image it pins by digest
 
 ```bash
 helm install vcso oci://ghcr.io/michelecampi/charts/vllm-coldstart-operator \
-  --version 0.27.0 --namespace vllm-system --create-namespace --wait
+  --version 0.28.0 --namespace vllm-system --create-namespace --wait
 ```
 
 It installs the operator and its three CRDs, and no workload. The
